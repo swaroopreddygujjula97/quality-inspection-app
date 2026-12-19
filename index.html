@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Quality Inspection — Shop Floor</title>
+<title>Quality Inspection — Fast check sheets for high-volume plants</title>
+<meta name="description" content="Flexible check sheet designer and glove-friendly shop floor inspection with FPY, defect Pareto, offline queue, and multi-tenant team access.">
 <meta name="theme-color" content="#0b2545">
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -13,18 +14,22 @@
     <div class="brand-mark">QI</div>
     <div>
       <div class="brand-name">Quality Inspection</div>
-      <div class="brand-sub">High-volume automotive shop floor</div>
+      <div class="brand-sub">Fast check sheets for high-volume plants</div>
     </div>
   </div>
   <div class="role-box">
-    <label for="roleSelect">Role</label>
-    <select id="roleSelect" aria-label="Active role">
-      <option value="admin">Admin</option>
-      <option value="supervisor">Supervisor</option>
-      <option value="inspector">Inspector</option>
-      <option value="viewer">Viewer</option>
-    </select>
-    <span id="modeBadge" class="badge">Demo mode</span>
+    <span id="modeBadge" class="badge">Demo</span>
+    <span id="queueBadge" class="badge queue-badge" hidden>Queued: 0</span>
+    <span id="roleWrap">
+      <label for="roleSelect">Role</label>
+      <select id="roleSelect" aria-label="Active role">
+        <option value="admin">Admin</option>
+        <option value="supervisor">Supervisor</option>
+        <option value="inspector">Inspector</option>
+        <option value="viewer">Viewer</option>
+      </select>
+    </span>
+    <span id="userBox" class="user-box"></span>
   </div>
 </header>
 
@@ -34,6 +39,13 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+<!--
+  Live mode (optional): set your Supabase project URL + anon (public) key
+  BEFORE app.js. Without this, the app runs fully in offline demo mode.
+  The anon key is public by design; row-level security protects the data.
+  NEVER put the service_role key in frontend code.
+-->
+<script>window.QI_SUPABASE = { url: "https://uutcbsywunhnmdevtphk.supabase.co", anonKey: "sb_publishable_ddmxfEIL5fU_kSDgJAKUSQ_qMlkiK6P" };</script>
 <script src="app.js"></script>
 </body>
 </html>

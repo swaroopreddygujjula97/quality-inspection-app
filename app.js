@@ -1,16 +1,22 @@
 "use strict";
-/* Quality Inspection — shop floor app.
-   Demo mode: localStorage. Production: wire Supabase (see README + supabase/schema.sql).
-   Optional config: window.QI_SUPABASE = { url: "...", anonKey: "..." } set before app.js.
-   No secrets in this file. The anon key is public by design; RLS protects data. */
+/* Quality Inspection — multi-tenant SaaS (no build, no CDN).
+   Demo mode (default): everything in localStorage, works fully offline.
+   Live mode: set window.QI_SUPABASE = { url, anonKey } before this script.
+   Supabase is called with plain fetch: Auth REST + PostgREST. The anon key
+   is public by design; row-level security (supabase/schema.sql) protects
+   data. Never put the service_role key in frontend code.
+   Pricing is display-only with a waitlist; there is no checkout. */
 const SUPABASE = (typeof window !== "undefined" && window.QI_SUPABASE) || null;
+const LIVE = !!(SUPABASE && SUPABASE.url && SUPABASE.anonKey);
 const LS_KEY = "qi_app_v1";
+const SESSION_KEY = "qi_session_v1";
+const PENDING_KEY = "qi_pending_bootstrap_v1";
 const ROLES = ["admin", "supervisor", "inspector", "viewer"];
 const PERMS = {
-  admin:      { design: true,  inspect: true,  reports: true,  users: true },
-  supervisor: { design: true,  inspect: true,  reports: true,  users: false },
-  inspector:  { design: false, inspect: true,  reports: false, users: false },
-  viewer:     { design: false, inspect: false, reports: true,  users: false }
+  admin:      { design: true,  inspect: true,  reports: true,  users: true,  settings: true,  audit: true },
+  supervisor: { design: true,  inspect: true,  reports: true,  users: false, settings: false, audit: true },
+  inspector:  { design: false, inspect: true,  reports: false, users: false, settings: false, audit: false },
+  viewer:     { design: false, inspect: false, reports: true,  users: false, settings: false, audit: false }
 };
 const FIELD_TYPES = [
   ["passfail", "Pass / Fail"], ["defect", "Defect tally counter"],
@@ -18,9 +24,79 @@ const FIELD_TYPES = [
   ["checkbox", "Checkbox"], ["text", "Text note"]
 ];
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+const uuid = () => (typeof crypto !== "undefined" && crypto.randomUUID)
+  ? crypto.randomUUID()
+  : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
+      const r = Math.random() * 16 | 0;
+      return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16);
+    });
+const isUuid = s => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || ""));
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const todayKey = d => { const x = new Date(d); return x.getFullYear() + "-" + String(x.getMonth()+1).padStart(2,"0") + "-" + String(x.getDate()).padStart(2,"0"); };
+const canFor = (role, perm) => !!(PERMS[role] && PERMS[role][perm]);
 
+/* ---------- Pure logic (unit-tested in tests/logic.test.js) ---------- */
+function statsFor(list) {
+  const total = list.length;
+  const passed = list.filter(i => i.result === "pass").length;
+  const failed = total - passed;
+  const fpy = total ? Math.round(passed / total * 1000) / 10 : 0;
+  const defects = {};
+  list.forEach(i => Object.entries(i.defects || {}).forEach(([k, n]) => { defects[k] = (defects[k] || 0) + n; }));
+  const top = Object.entries(defects).sort((a, b) => b[1] - a[1]);
+  return { total, passed, failed, fpy, top };
+}
+function fieldDone(f, v) {
+  if (f.type === "passfail") return v === "pass" || v === "fail";
+  if (f.type === "numeric") return v !== "" && v != null && !isNaN(Number(v));
+  if (f.type === "defect") return true;
+  if (f.type === "checkbox") return v === true;
+  return v != null && String(v).trim() !== "";
+}
+function fieldFailed(f, v) {
+  if (f.type === "passfail") return v === "fail";
+  if (f.type === "numeric" && fieldDone(f, v)) {
+    const n = Number(v);
+    return (f.usl != null && n > f.usl) || (f.lsl != null && n < f.lsl);
+  }
+  if (f.type === "dropdown") return /wrong|missing|fail|reject/i.test(String(v || ""));
+  return false;
+}
+function groupStats(list, keyFn) {
+  const groups = {};
+  list.forEach(i => {
+    const k = keyFn(i) || "—";
+    groups[k] = groups[k] || { key: k, total: 0, passed: 0, failed: 0 };
+    groups[k].total++;
+    groups[k][i.result === "pass" ? "passed" : "failed"]++;
+  });
+  return Object.values(groups).map(g => ({
+    ...g, fpy: g.total ? Math.round(g.passed / g.total * 1000) / 10 : 0
+  }));
+}
+const trendByDay = list => groupStats(list, i => todayKey(i.ts)).sort((a, b) => a.key.localeCompare(b.key));
+function pareto(list) {
+  const { top } = statsFor(list);
+  const total = top.reduce((sum, [, n]) => sum + n, 0);
+  let running = 0;
+  return top.map(([label, count]) => {
+    running += count;
+    return { label, count, pct: total ? Math.round(count / total * 1000) / 10 : 0,
+             cumulative: total ? Math.round(running / total * 1000) / 10 : 0 };
+  });
+}
+/* Offline queue: enqueue is idempotent per inspection id. */
+function enqueue(queue, item) {
+  if (!queue.some(q => q.id === item.id)) queue.push(item);
+  return queue;
+}
+function dequeue(queue, id) {
+  const i = queue.findIndex(q => q.id === id);
+  if (i >= 0) queue.splice(i, 1);
+  return queue;
+}
+
+/* ---------- Seed + local state ---------- */
 function seedData() {
   const sheetId = uid();
   const fields = [
@@ -36,11 +112,11 @@ function seedData() {
   const sheet = { id: sheetId, name: "Suspension Arm — Final Inspection", part: "SA-1042",
     line: "Line 3", station: "Final QC", status: "published", version: 1, fields, sample: true };
   const users = [
-    { id: uid(), name: "Swaroop (sample)", role: "admin", sample: true },
-    { id: uid(), name: "Priya Supervisor (sample)", role: "supervisor", sample: true },
-    { id: uid(), name: "Marcus Inspector (sample)", role: "inspector", sample: true },
-    { id: uid(), name: "Elena Inspector (sample)", role: "inspector", sample: true },
-    { id: uid(), name: "Plant Viewer (sample)", role: "viewer", sample: true }
+    { id: uid(), name: "Swaroop (sample)", email: "", role: "admin", sample: true },
+    { id: uid(), name: "Priya Supervisor (sample)", email: "", role: "supervisor", sample: true },
+    { id: uid(), name: "Marcus Inspector (sample)", email: "", role: "inspector", sample: true },
+    { id: uid(), name: "Elena Inspector (sample)", email: "", role: "inspector", sample: true },
+    { id: uid(), name: "Plant Viewer (sample)", email: "", role: "viewer", sample: true }
   ];
   const inspections = [];
   const defectPool = [["Weld defects", 3], ["Weld defects", 1], ["Coating / paint OK", 1], ["Label check", 1]];
@@ -54,60 +130,411 @@ function seedData() {
       shift: t.getHours() < 14 ? "1st" : "2nd", operator: i % 2 ? "Marcus Inspector (sample)" : "Elena Inspector (sample)",
       ts: t.toISOString(), result: fail ? "fail" : "pass", defects, answers: {}, sample: true });
   }
-  return { role: "admin", users, sheets: [sheet], inspections, seeded: true };
+  return { role: "admin", users, sheets: [sheet], inspections, seeded: true,
+    org: { id: uid(), name: "Demo Plant", plant: "Sample plant", plan: "free", sample: true,
+           lines: ["Line 1", "Line 2", "Line 3"], shifts: ["1st", "2nd", "3rd"] },
+    invites: [], audit: [], waitlist: [], queue: [], demoUser: null };
+}
+function migrate(db) {
+  db.org = db.org || { id: uid(), name: "", plant: "", plan: "free",
+    lines: ["Line 1", "Line 2", "Line 3"], shifts: ["1st", "2nd", "3rd"] };
+  db.org.lines = db.org.lines || []; db.org.shifts = db.org.shifts || ["1st", "2nd", "3rd"];
+  db.invites = db.invites || []; db.audit = db.audit || [];
+  db.waitlist = db.waitlist || []; db.queue = db.queue || [];
+  if (!("demoUser" in db)) db.demoUser = null;
+  db.users.forEach(u => { if (!("email" in u)) u.email = ""; });
+  return db;
+}
+const hasStorage = typeof localStorage !== "undefined";
+let DB;
+try { DB = hasStorage ? JSON.parse(localStorage.getItem(LS_KEY)) : null; } catch (e) { DB = null; }
+if (!DB || !DB.sheets) DB = seedData();
+DB = migrate(DB);
+function save() { try { if (hasStorage) localStorage.setItem(LS_KEY, JSON.stringify(DB)); } catch (e) {} }
+save();
+const can = p => canFor(DB.role, p);
+
+/* ---------- Session (live) ---------- */
+let session = null;
+try { session = hasStorage ? JSON.parse(localStorage.getItem(SESSION_KEY)) : null; } catch (e) { session = null; }
+function setSession(s) {
+  session = s;
+  try {
+    if (hasStorage) {
+      if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+      else localStorage.removeItem(SESSION_KEY);
+    }
+  } catch (e) {}
+}
+function sessionFromAuth(data) {
+  return { access_token: data.access_token, refresh_token: data.refresh_token,
+    expires_at: data.expires_at || Math.floor(Date.now() / 1000) + (data.expires_in || 3600),
+    user: data.user || (session && session.user) || null,
+    profile: (session && session.profile) || null };
+}
+const actorName = () =>
+  (session && session.profile && (session.profile.name || session.profile.email)) ||
+  (session && session.user && session.user.email) ||
+  (DB.demoUser && (DB.demoUser.name || DB.demoUser.email)) ||
+  ("Demo " + DB.role);
+
+/* ---------- Supabase via fetch (Auth REST + PostgREST) ---------- */
+async function sbFetch(path, opts) {
+  opts = opts || {};
+  const res = await fetch(SUPABASE.url.replace(/\/$/, "") + path, {
+    method: opts.method || "GET",
+    headers: {
+      "apikey": SUPABASE.anonKey,
+      "Authorization": "Bearer " + ((session && session.access_token) || SUPABASE.anonKey),
+      "Content-Type": "application/json",
+      ...(opts.prefer ? { "Prefer": opts.prefer } : {}),
+      ...(opts.headers || {})
+    },
+    body: opts.body == null ? undefined : JSON.stringify(opts.body)
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+  if (!res.ok) {
+    const msg = (data && (data.msg || data.message || data.error_description || data.error)) ||
+      ("Request failed (" + res.status + ")");
+    throw new Error(msg);
+  }
+  return data;
+}
+const rest = (table, query) => "/rest/v1/" + table + (query ? "?" + query : "");
+async function refreshSession() {
+  if (!LIVE || !session || !session.refresh_token) return false;
+  if (session.expires_at && session.expires_at > Math.floor(Date.now() / 1000) + 60) return true;
+  try {
+    const data = await sbFetch("/auth/v1/token?grant_type=refresh_token",
+      { method: "POST", body: { refresh_token: session.refresh_token } });
+    const profile = session.profile;
+    setSession(sessionFromAuth(data));
+    session.profile = profile; setSession(session);
+    return true;
+  } catch (e) { setSession(null); return false; }
 }
 
-let DB;
-try { DB = JSON.parse(localStorage.getItem(LS_KEY)) || null; } catch (e) { DB = null; }
-if (!DB || !DB.sheets) { DB = seedData(); save(); }
-function save() { try { localStorage.setItem(LS_KEY, JSON.stringify(DB)); } catch (e) {} }
-const can = p => !!(PERMS[DB.role] && PERMS[DB.role][p]);
+/* Row <-> local mapping */
+const sheetFromRow = r => ({ id: r.id, orgId: r.org_id, name: r.name, part: r.part || "",
+  line: r.line || "", station: r.station || "", status: r.status, version: r.version || 1,
+  fields: Array.isArray(r.fields) ? r.fields : [] });
+const sheetToRow = s => ({ id: s.id, org_id: DB.org.id, name: s.name, part: s.part || "",
+  line: s.line || "", station: s.station || "", status: s.status,
+  version: s.version || 1, fields: s.fields,
+  created_by: session && session.user ? session.user.id : null });
+const inspFromRow = r => ({ id: r.id, orgId: r.org_id, sheetId: r.sheet_id,
+  sheetName: r.sheet_name, part: r.part, line: r.line, shift: r.shift,
+  operator: r.operator_name, ts: r.created_at, result: r.result,
+  defects: r.defects || {}, answers: r.answers || {} });
+const inspToRow = i => ({ id: i.id, org_id: DB.org.id,
+  sheet_id: isUuid(i.sheetId) ? i.sheetId : null, sheet_name: i.sheetName,
+  part: i.part, line: i.line, shift: i.shift,
+  operator_id: session && session.user ? session.user.id : null,
+  operator_name: i.operator, result: i.result,
+  defects: i.defects || {}, answers: i.answers || {} });
+const userFromProfile = p => ({ id: p.id, name: p.name || p.email || "User",
+  email: p.email || "", role: p.role });
 
+async function loadLiveData() {
+  const uidAuth = session.user.id;
+  let profiles = await sbFetch(rest("profiles", "id=eq." + uidAuth + "&select=*"));
+  let profile = profiles && profiles[0];
+  if (!profile) profile = await bootstrapOrg(); // first login after email confirmation
+  session.profile = profile; setSession(session);
+  DB.role = profile.role;
+  const orgs = await sbFetch(rest("organizations", "id=eq." + profile.org_id + "&select=*"));
+  if (orgs && orgs[0]) {
+    DB.org = { id: orgs[0].id, name: orgs[0].name, plant: orgs[0].plant || "",
+      plan: orgs[0].plan || "free",
+      lines: Array.isArray(orgs[0].lines) ? orgs[0].lines : [],
+      shifts: Array.isArray(orgs[0].shifts) && orgs[0].shifts.length ? orgs[0].shifts : ["1st", "2nd", "3rd"] };
+  }
+  const [sheets, inspections, team, invites, audit] = await Promise.all([
+    sbFetch(rest("check_sheets", "select=*&order=created_at.desc")),
+    sbFetch(rest("inspections", "select=*&order=created_at.desc&limit=500")),
+    sbFetch(rest("profiles", "select=*&order=created_at.asc")),
+    sbFetch(rest("invites", "select=*&order=created_at.desc")).catch(() => []),
+    sbFetch(rest("audit_log", "select=*&order=created_at.desc&limit=200")).catch(() => [])
+  ]);
+  DB.sheets = (sheets || []).map(sheetFromRow);
+  // Keep locally queued inspections visible alongside server rows.
+  const queuedLocal = DB.inspections.filter(i => i.queued);
+  DB.inspections = (inspections || []).map(inspFromRow)
+    .concat(queuedLocal.filter(q => !(inspections || []).some(r => r.id === q.id)));
+  DB.users = (team || []).map(userFromProfile);
+  DB.invites = (invites || []).map(r => ({ id: r.id, email: r.email, role: r.role,
+    status: r.status, ts: r.created_at }));
+  if (audit && audit.length) {
+    DB.audit = audit.map(r => ({ id: r.id, ts: r.created_at, actor: r.actor_name,
+      event: r.event, detail: r.detail }));
+  }
+  save();
+}
+/* First-user bootstrap: create the organization, then own profile as admin.
+   Uses the pending signup details when email confirmation delayed the session. */
+async function bootstrapOrg() {
+  let pending = null;
+  try { pending = JSON.parse(localStorage.getItem(PENDING_KEY)); } catch (e) {}
+  const meta = (session.user && session.user.user_metadata) || {};
+  const orgName = (pending && pending.orgName) || meta.org_name || "My Plant";
+  const name = (pending && pending.name) || meta.name || session.user.email;
+  const orgs = await sbFetch(rest("organizations"), { method: "POST",
+    prefer: "return=representation",
+    body: { name: orgName, plant: "", lines: ["Line 1"], shifts: ["1st", "2nd", "3rd"] } });
+  const org = orgs[0];
+  const profiles = await sbFetch(rest("profiles"), { method: "POST",
+    prefer: "return=representation",
+    body: { id: session.user.id, org_id: org.id, name, email: session.user.email, role: "admin" } });
+  try { localStorage.removeItem(PENDING_KEY); } catch (e) {}
+  return profiles[0];
+}
+function liveWrite(promise, failMsg) {
+  if (!LIVE || !session) return;
+  promise.catch(e => toast((failMsg || "Sync failed") + ": " + e.message));
+}
+function syncSheet(sheet) {
+  if (!LIVE || !session) return;
+  if (!isUuid(sheet.id)) {
+    const old = sheet.id; sheet.id = uuid();
+    DB.inspections.forEach(i => { if (i.sheetId === old) i.sheetId = sheet.id; });
+    if (designId === old) designId = sheet.id;
+    save();
+  }
+  liveWrite(sbFetch(rest("check_sheets", "on_conflict=id"), { method: "POST",
+    prefer: "resolution=merge-duplicates,return=minimal", body: sheetToRow(sheet) }),
+    "Sheet sync failed");
+}
+let sheetSyncTimer = null;
+function scheduleSheetSync(sheet) {
+  clearTimeout(sheetSyncTimer);
+  sheetSyncTimer = setTimeout(() => syncSheet(sheet), 800);
+}
+
+/* ---------- Audit log ---------- */
+function logAudit(event, detail) {
+  const entry = { id: uuid(), ts: new Date().toISOString(), actor: actorName(), event, detail: detail || "" };
+  DB.audit.unshift(entry);
+  DB.audit = DB.audit.slice(0, 500);
+  save();
+  if (LIVE && session && isUuid(DB.org.id)) {
+    sbFetch(rest("audit_log"), { method: "POST", prefer: "return=minimal",
+      body: { id: entry.id, org_id: DB.org.id, actor_id: session.user.id,
+              actor_name: entry.actor, event, detail: entry.detail } }).catch(() => {});
+  }
+  return entry;
+}
+
+/* ---------- Offline queue ---------- */
+let syncing = false;
+async function syncQueue() {
+  if (syncing || !DB.queue.length) return;
+  if (typeof navigator !== "undefined" && !navigator.onLine) return;
+  syncing = true;
+  let synced = 0;
+  try {
+    for (const item of [...DB.queue]) {
+      if (LIVE) {
+        if (!session) break;
+        await sbFetch(rest("inspections"), { method: "POST",
+          prefer: "return=minimal", body: inspToRow(item) });
+      }
+      dequeue(DB.queue, item.id);
+      const rec = DB.inspections.find(i => i.id === item.id);
+      if (rec) delete rec.queued;
+      synced++;
+    }
+  } catch (e) { /* still offline / server error: keep the rest queued */ }
+  syncing = false;
+  save();
+  if (synced) { toast("Synced " + synced + " queued inspection" + (synced > 1 ? "s" : "")); renderHeader(); render(); }
+}
+
+/* ---------- View state ---------- */
 let view = "dashboard";
 let inspectState = null;   // {sheetId, shift, operator, answers, startedAt, timerId, lastResult}
 let designId = null;       // sheet being designed
+let authView = false;
+let authMode = "login";    // login | signup
+let authError = "";
+let authNotice = "";
+let reportFilter = { from: "", to: "", line: "", shift: "", result: "" };
 
-const $app = document.getElementById("app");
-const $tabs = document.getElementById("tabs");
-const $role = document.getElementById("roleSelect");
-$role.value = DB.role;
-document.getElementById("modeBadge").textContent = SUPABASE ? "Supabase configured" : "Demo mode";
-$role.addEventListener("change", () => {
-  DB.role = $role.value; save();
-  if (!allowedViews().includes(view)) view = allowedViews()[0];
-  toast("Role: " + DB.role);
-  render();
-});
+const inBrowser = typeof document !== "undefined";
+const $app = inBrowser ? document.getElementById("app") : null;
+const $tabs = inBrowser ? document.getElementById("tabs") : null;
+const $role = inBrowser ? document.getElementById("roleSelect") : null;
 
 function allowedViews() {
   const v = ["dashboard"];
   if (can("inspect")) v.push("inspect");
   if (can("design")) v.push("sheets");
   if (can("reports")) v.push("reports");
-  v.push("access");
+  v.push("team");
+  if (can("settings")) v.push("settings");
+  if (can("audit")) v.push("audit");
+  v.push("pricing");
   return v;
 }
-const VIEW_LABELS = { dashboard: "Dashboard", inspect: "Inspect", sheets: "Check Sheets", reports: "Reports", access: "Access" };
+const VIEW_LABELS = { dashboard: "Dashboard", inspect: "Inspect", sheets: "Check Sheets",
+  reports: "Reports", team: "Team", settings: "Settings", audit: "Audit", pricing: "Pricing" };
 
 function toast(msg) {
+  if (!inBrowser) return;
   const t = document.getElementById("toast");
   t.textContent = msg; t.classList.add("show");
-  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600);
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3000);
 }
-
-function statsFor(list) {
-  const total = list.length;
-  const passed = list.filter(i => i.result === "pass").length;
-  const failed = total - passed;
-  const fpy = total ? Math.round(passed / total * 1000) / 10 : 0;
-  const defects = {};
-  list.forEach(i => Object.entries(i.defects || {}).forEach(([k, n]) => { defects[k] = (defects[k] || 0) + n; }));
-  const top = Object.entries(defects).sort((a, b) => b[1] - a[1]);
-  return { total, passed, failed, fpy, top };
+function renderHeader() {
+  if (!inBrowser) return;
+  const badge = document.getElementById("modeBadge");
+  badge.textContent = LIVE ? "Live" : "Demo";
+  badge.className = "badge" + (LIVE ? " live" : "");
+  const qb = document.getElementById("queueBadge");
+  qb.hidden = !DB.queue.length;
+  qb.textContent = "Queued: " + DB.queue.length;
+  const roleWrap = document.getElementById("roleWrap");
+  if (LIVE) {
+    roleWrap.innerHTML = '<span class="role-pill">' + esc(DB.role) + "</span>";
+  } else {
+    if (!$role || !document.contains($role)) {
+      roleWrap.innerHTML = '<label for="roleSelect">Role</label>' +
+        '<select id="roleSelect" aria-label="Active role">' +
+        ROLES.map(r => '<option value="' + r + '"' + (DB.role === r ? " selected" : "") + ">" +
+          r[0].toUpperCase() + r.slice(1) + "</option>").join("") + "</select>";
+      document.getElementById("roleSelect").addEventListener("change", onRoleSwitch);
+    } else {
+      $role.value = DB.role;
+    }
+  }
+  const userBox = document.getElementById("userBox");
+  if (LIVE && session) {
+    userBox.innerHTML = '<span class="who">' + esc(actorName()) + "</span>" +
+      '<button class="header-btn" data-act="logout">Log out</button>';
+  } else if (!LIVE && DB.demoUser) {
+    userBox.innerHTML = '<span class="who">' + esc(actorName()) + "</span>" +
+      '<button class="header-btn" data-act="logout">Log out</button>';
+  } else {
+    userBox.innerHTML = '<button class="header-btn" data-act="open-auth">' +
+      (LIVE ? "Log in" : "Demo log in") + "</button>";
+  }
+}
+function onRoleSwitch(e) {
+  DB.role = e.target.value; save();
+  if (!allowedViews().includes(view)) view = allowedViews()[0];
+  toast("Role: " + DB.role);
+  renderHeader(); render();
 }
 function todayInspections() {
   const k = todayKey(new Date());
   return DB.inspections.filter(i => todayKey(i.ts) === k);
+}
+function onboardingSteps() {
+  return [
+    { label: "Create your organization", done: !!(DB.org.name && !DB.org.sample), go: "settings" },
+    { label: "Design your first check sheet", done: DB.sheets.some(s => !s.sample), go: "sheets" },
+    { label: "Invite your team", done: DB.invites.length > 0 || DB.users.filter(u => !u.sample).length > 1, go: "team" },
+    { label: "Run your first inspection", done: DB.inspections.some(i => !i.sample), go: "inspect" }
+  ];
+}
+
+/* ---------- Auth view ---------- */
+function viewAuth() {
+  const liveFields = LIVE ? `
+    <div class="auth-tabs" role="tablist">
+      <button class="${authMode === "login" ? "active" : ""}" data-act="auth-mode" data-mode="login">Log in</button>
+      <button class="${authMode === "signup" ? "active" : ""}" data-act="auth-mode" data-mode="signup">Create plant account</button>
+    </div>
+    ${authMode === "signup" ? `
+      <label class="f" for="authName">Your name</label>
+      <input type="text" id="authName" autocomplete="name" placeholder="Your name">
+      <label class="f" for="authOrg">Organization / plant name</label>
+      <input type="text" id="authOrg" placeholder="e.g. Acme Automotive — Plant 1">` : ""}
+    <label class="f" for="authEmail">Email</label>
+    <input type="email" id="authEmail" autocomplete="email" placeholder="you@company.com">
+    <label class="f" for="authPassword">Password</label>
+    <input type="password" id="authPassword" autocomplete="${authMode === "signup" ? "new-password" : "current-password"}" placeholder="Password">
+    <div style="height:14px"></div>
+    <button class="btn primary" style="width:100%;min-height:72px;font-size:20px"
+      data-act="${authMode === "signup" ? "auth-signup" : "auth-login"}">
+      ${authMode === "signup" ? "CREATE ACCOUNT + ORGANIZATION" : "LOG IN"}</button>
+    <p class="muted small">${authMode === "signup"
+      ? "The first user becomes the organization Admin. Invite inspectors and supervisors afterwards from Team."
+      : "Your role comes from your organization profile."}</p>`
+  : `
+    <p class="muted">Demo mode needs no account. Optionally set a demo identity —
+    role switching at the top still controls permissions.</p>
+    <label class="f" for="demoName">Name</label>
+    <input type="text" id="demoName" placeholder="Your name">
+    <label class="f" for="demoEmail">Email (optional)</label>
+    <input type="email" id="demoEmail" placeholder="you@company.com">
+    <div style="height:14px"></div>
+    <button class="btn primary" style="width:100%;min-height:72px;font-size:20px" data-act="demo-login">CONTINUE IN DEMO</button>
+    <div style="height:10px"></div>
+    <button class="btn" style="width:100%" data-act="close-auth">Skip — just use the demo</button>`;
+  return `<div class="auth-wrap"><section class="card">
+    <h2>${LIVE ? "Quality Inspection" : "Demo log in"}</h2>
+    <p class="muted">Fast check sheets for high-volume plants.</p>
+    ${authError ? `<div class="error-box">${esc(authError)}</div>` : ""}
+    ${authNotice ? `<div class="ok-box">${esc(authNotice)}</div>` : ""}
+    ${liveFields}
+  </section></div>`;
+}
+async function authSignup() {
+  const email = document.getElementById("authEmail").value.trim();
+  const password = document.getElementById("authPassword").value;
+  const name = document.getElementById("authName").value.trim();
+  const orgName = document.getElementById("authOrg").value.trim();
+  authError = ""; authNotice = "";
+  if (!email || !password || !orgName) { authError = "Email, password, and organization name are required."; render(); return; }
+  try {
+    const data = await sbFetch("/auth/v1/signup", { method: "POST",
+      body: { email, password, data: { name, org_name: orgName } } });
+    if (data && data.access_token) {
+      setSession(sessionFromAuth(data));
+      await loadLiveData(); // bootstraps org + admin profile
+      authView = false; view = "dashboard";
+      toast("Welcome — organization created, you are Admin");
+    } else {
+      // Email confirmation is on: finish bootstrap on first login.
+      try { localStorage.setItem(PENDING_KEY, JSON.stringify({ email, name, orgName })); } catch (e) {}
+      authMode = "login";
+      authNotice = "Account created. Confirm your email, then log in — your organization will be set up automatically.";
+    }
+  } catch (e) { authError = "Sign-up failed: " + e.message; }
+  renderHeader(); render();
+}
+async function authLogin() {
+  const email = document.getElementById("authEmail").value.trim();
+  const password = document.getElementById("authPassword").value;
+  authError = ""; authNotice = "";
+  if (!email || !password) { authError = "Enter email and password."; render(); return; }
+  try {
+    const data = await sbFetch("/auth/v1/token?grant_type=password",
+      { method: "POST", body: { email, password } });
+    setSession(sessionFromAuth(data));
+    await loadLiveData();
+    authView = false; view = "dashboard";
+    toast("Logged in as " + actorName());
+    syncQueue();
+  } catch (e) {
+    setSession(null);
+    authError = "Log in failed: " + e.message +
+      " Check your connection and Supabase setup; your local demo data is untouched.";
+  }
+  renderHeader(); render();
+}
+async function logout() {
+  if (LIVE && session) {
+    try { await sbFetch("/auth/v1/logout", { method: "POST" }); } catch (e) {}
+    setSession(null);
+    authView = true; authMode = "login";
+  }
+  DB.demoUser = null; save();
+  inspectState = null; designId = null;
+  toast("Logged out");
+  renderHeader(); render();
 }
 
 /* ---------- Dashboard ---------- */
@@ -128,8 +555,20 @@ function viewDashboard() {
   const recent = [...DB.inspections].sort((a, b) => b.ts.localeCompare(a.ts)).slice(0, 8).map(i =>
     `<tr><td>${new Date(i.ts).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</td>
      <td>${esc(i.part)} · ${esc(i.line)}</td><td>${esc(i.operator)}</td>
-     <td><span class="pill ${i.result}">${i.result.toUpperCase()}</span></td></tr>`).join("");
+     <td><span class="pill ${i.result}">${i.result.toUpperCase()}</span>${i.queued ? ' <span class="pill queued">QUEUED</span>' : ""}</td></tr>`).join("");
+  const steps = onboardingSteps();
+  const onboarding = DB.role === "admin" ? `
+  <section class="card"><h2>Get started${DB.org.name ? " — " + esc(DB.org.name) : ""}</h2>
+    <p class="muted small">${steps.filter(x => x.done).length} of ${steps.length} done</p>
+    <ul class="checklist">${steps.map(x => `
+      <li class="${x.done ? "done" : ""}"><span class="box">${x.done ? "✓" : ""}</span>
+      <span class="what">${esc(x.label)}</span>
+      ${x.done ? "" : `<button class="btn small-btn go" data-view="${x.go}">Go →</button>`}</li>`).join("")}
+    </ul></section>` : "";
   return `
+  ${DB.queue.length ? `<div class="notice">⏳ ${DB.queue.length} inspection${DB.queue.length > 1 ? "s" : ""} queued offline — they sync automatically when connection returns.
+    <button class="btn small-btn" data-act="sync-now">Sync now</button></div>` : ""}
+  ${onboarding}
   <div class="grid cols4">
     <div class="kpi ${s.fpy >= 95 ? "good" : s.fpy >= 85 ? "" : "bad"}"><div class="v">${s.fpy}%</div><div class="l">First pass yield (today)</div></div>
     <div class="kpi"><div class="v">${s.total}</div><div class="l">Inspected today</div></div>
@@ -144,46 +583,33 @@ function viewDashboard() {
         : `<div class="empty">No defects recorded today. Good shift.</div>`}
     </section>
     <section class="card"><h2>Hourly tally</h2>
-      ${hourRows ? `<table><thead><tr><th>Hour</th><th>Inspected</th><th>Pass</th><th>Fail</th><th>FPY</th></tr></thead><tbody>${hourRows}</tbody></table>`
+      ${hourRows ? `<div class="table-wrap"><table><thead><tr><th>Hour</th><th>Inspected</th><th>Pass</th><th>Fail</th><th>FPY</th></tr></thead><tbody>${hourRows}</tbody></table></div>`
         : `<div class="empty">No inspections yet today.</div>`}
     </section>
   </div>
   <section class="card"><h2>Recent submissions</h2>
-    ${recent ? `<table><thead><tr><th>Time</th><th>Part · Line</th><th>Operator</th><th>Result</th></tr></thead><tbody>${recent}</tbody></table>`
+    ${recent ? `<div class="table-wrap"><table><thead><tr><th>Time</th><th>Part · Line</th><th>Operator</th><th>Result</th></tr></thead><tbody>${recent}</tbody></table></div>`
       : `<div class="empty">Nothing submitted yet.</div>`}
   </section>`;
 }
 
 /* ---------- Inspect (fast) ---------- */
 function publishedSheets() { return DB.sheets.filter(s => s.status === "published"); }
-function fieldDone(f, v) {
-  if (f.type === "passfail") return v === "pass" || v === "fail";
-  if (f.type === "numeric") return v !== "" && v != null && !isNaN(Number(v));
-  if (f.type === "defect") return true;
-  if (f.type === "checkbox") return v === true;
-  return v != null && String(v).trim() !== "";
-}
-function fieldFailed(f, v) {
-  if (f.type === "passfail") return v === "fail";
-  if (f.type === "numeric" && fieldDone(f, v)) {
-    const n = Number(v);
-    return (f.usl != null && n > f.usl) || (f.lsl != null && n < f.lsl);
-  }
-  if (f.type === "dropdown") return /wrong|missing|fail|reject/i.test(String(v || ""));
-  return false;
-}
 function viewInspect() {
   const sheets = publishedSheets();
   if (!inspectState) {
     if (!sheets.length) return `<section class="card"><h2>Inspect</h2><div class="empty">No published check sheets. ${can("design") ? "Publish one in Check Sheets." : "Ask a supervisor to publish one."}</div></section>`;
     const ops = DB.users.filter(u => u.role === "inspector" || u.role === "supervisor" || u.role === "admin");
+    const shifts = DB.org.shifts && DB.org.shifts.length ? DB.org.shifts : ["1st", "2nd", "3rd"];
     return `<section class="card"><h2>Start inspection</h2>
-      <p class="muted">Pick the sheet, tap Start. Everything after this is big buttons.</p>
+      <p class="muted">Pick the sheet, tap Start. Everything after this is big buttons.
+      Keyboard: <span class="kbd">P</span> pass · <span class="kbd">F</span> fail · <span class="kbd">Enter</span> submit &amp; next.</p>
+      ${DB.queue.length ? `<div class="notice">⏳ ${DB.queue.length} queued offline — auto-sync on reconnect.</div>` : ""}
       <label class="f" for="inSheet">Check sheet</label>
-      <select id="inSheet">${sheets.map(s => `<option value="${s.id}">${esc(s.name)} · ${esc(s.part)} · ${esc(s.line)}</option>`).join("")}</select>
+      <select id="inSheet">${sheets.map(s => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.part)} · ${esc(s.line)}</option>`).join("")}</select>
       <div class="row">
         <div><label class="f" for="inShift">Shift</label>
-          <select id="inShift"><option>1st</option><option>2nd</option><option>3rd</option></select></div>
+          <select id="inShift">${shifts.map(x => `<option>${esc(x)}</option>`).join("")}</select></div>
         <div><label class="f" for="inOperator">Operator</label>
           <select id="inOperator">${ops.map(u => `<option>${esc(u.name)}</option>`).join("") || "<option>Operator</option>"}</select></div>
       </div>
@@ -230,11 +656,12 @@ function viewInspect() {
       ${f.help ? `<div class="fhelp">${esc(f.help)}</div>` : ""}${body}</div>`;
   }).join("");
   return `
-  ${inspectState.lastResult ? `<div class="result-banner ${inspectState.lastResult}">Last part: ${inspectState.lastResult.toUpperCase()} — next part ready</div>` : ""}
+  ${inspectState.lastResult ? `<div class="result-banner ${inspectState.lastResult}">Last part: ${inspectState.lastResult.toUpperCase()}${inspectState.lastQueued ? " (queued offline)" : ""} — next part ready</div>` : ""}
   <section class="card">
     <div class="inspect-head">
       <div><h2 style="margin:0">${esc(sheet.name)}</h2>
-      <div class="muted">${esc(sheet.part)} · ${esc(sheet.line)} · ${esc(sheet.station || "")} · Shift ${esc(inspectState.shift)} · ${esc(inspectState.operator)}</div></div>
+      <div class="muted">${esc(sheet.part)} · ${esc(sheet.line)} · ${esc(sheet.station || "")} · Shift ${esc(inspectState.shift)} · ${esc(inspectState.operator)}</div>
+      <div class="muted small">Keys: <span class="kbd">P</span> pass next · <span class="kbd">F</span> fail next · <span class="kbd">Enter</span> submit${DB.queue.length ? " · ⏳ " + DB.queue.length + " queued" : ""}</div></div>
       <div class="timer" id="timer">00:00</div>
     </div>
     <div class="progress"><div style="width:${pct}%"></div></div>
@@ -258,11 +685,11 @@ function startTimer() {
     el.textContent = String(Math.floor(sec / 60)).padStart(2, "0") + ":" + String(sec % 60).padStart(2, "0");
   }, 500);
 }
-function submitInspection() {
+async function submitInspection() {
   const sheet = DB.sheets.find(s => s.id === inspectState.sheetId);
   const a = inspectState.answers;
   const missing = sheet.fields.filter(f => f.required && !fieldDone(f, a[f.id]));
-  if (missing.length) { toast("Missing: " + missing.map(f => f.label).join(", ")); return; }
+  if (missing.length) { toast("Missing: " + missing.map(f => f.label).join(", ")); return false; }
   const defects = {};
   let failed = false;
   sheet.fields.forEach(f => {
@@ -270,15 +697,29 @@ function submitInspection() {
     if (f.type === "defect" && Number(a[f.id]) > 0) { defects[f.label] = (defects[f.label] || 0) + Number(a[f.id]); failed = true; }
   });
   const result = failed ? "fail" : "pass";
-  DB.inspections.push({ id: uid(), sheetId: sheet.id, sheetName: sheet.name, part: sheet.part,
+  const rec = { id: uuid(), sheetId: sheet.id, sheetName: sheet.name, part: sheet.part,
     line: sheet.line, shift: inspectState.shift, operator: inspectState.operator,
-    ts: new Date().toISOString(), result, defects, answers: { ...a } });
+    ts: new Date().toISOString(), result, defects, answers: { ...a } };
+  DB.inspections.push(rec);
+  let queued = false;
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    queued = true;
+  } else if (LIVE) {
+    try {
+      await sbFetch(rest("inspections"), { method: "POST", prefer: "return=minimal", body: inspToRow(rec) });
+    } catch (e) { queued = true; }
+  }
+  if (queued) { rec.queued = true; enqueue(DB.queue, rec); }
   save();
+  logAudit("inspection_submitted",
+    sheet.name + " · " + result.toUpperCase() + (queued ? " (queued offline)" : ""));
   inspectState.answers = {};
   inspectState.lastResult = result;
+  inspectState.lastQueued = queued;
   inspectState.startedAt = Date.now();
-  toast("Saved: " + result.toUpperCase());
-  render(); window.scrollTo(0, 0);
+  toast(queued ? "Queued offline: " + result.toUpperCase() : "Saved: " + result.toUpperCase());
+  renderHeader(); render(); window.scrollTo(0, 0);
+  return true;
 }
 
 /* ---------- Check sheets + designer ---------- */
@@ -290,10 +731,10 @@ function viewSheets() {
       <div class="muted small">${esc(s.part)} · ${esc(s.line)} · ${esc(s.station || "")} · ${s.fields.length} checks · v${s.version || 1}</div></div>
       <span class="pill ${s.status === "published" ? "pub" : "draft"}">${esc(s.status)}</span>
       <div class="btn-row" style="flex:1 1 100%">
-        <button class="btn small-btn primary" data-act="design" data-id="${s.id}">Design / Edit</button>
-        <button class="btn small-btn" data-act="toggle-pub" data-id="${s.id}">${s.status === "published" ? "Unpublish" : "Publish"}</button>
-        <button class="btn small-btn" data-act="dup-sheet" data-id="${s.id}">Duplicate</button>
-        <button class="btn small-btn danger" data-act="del-sheet" data-id="${s.id}">Delete</button>
+        <button class="btn small-btn primary" data-act="design" data-id="${esc(s.id)}">Design / Edit</button>
+        <button class="btn small-btn" data-act="toggle-pub" data-id="${esc(s.id)}">${s.status === "published" ? "Unpublish" : "Publish"}</button>
+        <button class="btn small-btn" data-act="dup-sheet" data-id="${esc(s.id)}">Duplicate</button>
+        <button class="btn small-btn danger" data-act="del-sheet" data-id="${esc(s.id)}">Delete</button>
       </div>
     </div>`).join("");
   return `<section class="card"><h2>Check sheets</h2>
@@ -331,12 +772,13 @@ function viewDesigner() {
   return `<div class="design-grid">
     <section class="card">
       <div class="btn-row"><button class="btn small-btn" data-act="back-sheets">← All sheets</button>
-      <button class="btn small-btn" data-act="toggle-pub" data-id="${s.id}">${s.status === "published" ? "Unpublish" : "Publish"}</button></div>
+      <button class="btn small-btn" data-act="toggle-pub" data-id="${esc(s.id)}">${s.status === "published" ? "Unpublish" : "Publish"}</button></div>
       <h2 style="margin-top:12px">Design check sheet</h2>
       <label class="f">Sheet name</label><input type="text" value="${esc(s.name)}" data-meta="name">
       <div class="row">
         <div><label class="f">Part number</label><input type="text" value="${esc(s.part)}" data-meta="part"></div>
-        <div><label class="f">Line</label><input type="text" value="${esc(s.line)}" data-meta="line"></div>
+        <div><label class="f">Line</label><input type="text" value="${esc(s.line)}" data-meta="line" list="orgLines">
+          <datalist id="orgLines">${(DB.org.lines || []).map(l => `<option value="${esc(l)}">`).join("")}</datalist></div>
         <div><label class="f">Station</label><input type="text" value="${esc(s.station || "")}" data-meta="station"></div>
       </div>
       <h3>Checks (${s.fields.length})</h3>
@@ -346,44 +788,84 @@ function viewDesigner() {
         <select id="newType">${FIELD_TYPES.map(t => `<option value="${t[0]}">${t[1]}</option>`).join("")}</select>
         <button class="btn primary narrow" data-act="add-field">+ ADD</button>
       </div>
-      <p class="muted small">Changes save automatically on this device. Publish when ready for inspectors.</p>
+      <p class="muted small">Changes save automatically${LIVE ? " and sync to your organization" : " on this device"}. Publish when ready for inspectors.</p>
     </section>
     <section class="card"><h2>Live preview</h2><p class="muted small">What the inspector sees, in order.</p>${preview || `<div class="empty">Add a check to preview.</div>`}</section>
   </div>`;
 }
 
 /* ---------- Reports ---------- */
-let reportFilter = { line: "", shift: "", result: "" };
 function filteredInspections() {
-  return DB.inspections.filter(i =>
-    (!reportFilter.line || i.line === reportFilter.line) &&
-    (!reportFilter.shift || i.shift === reportFilter.shift) &&
-    (!reportFilter.result || i.result === reportFilter.result));
+  return DB.inspections.filter(i => {
+    const day = todayKey(i.ts);
+    return (!reportFilter.from || day >= reportFilter.from) &&
+      (!reportFilter.to || day <= reportFilter.to) &&
+      (!reportFilter.line || i.line === reportFilter.line) &&
+      (!reportFilter.shift || i.shift === reportFilter.shift) &&
+      (!reportFilter.result || i.result === reportFilter.result);
+  });
+}
+function breakdownHtml(title, groups) {
+  if (!groups.length) return `<section class="card"><h2>${esc(title)}</h2><div class="empty">No data.</div></section>`;
+  const rows = groups.map(g => `<tr><td><strong>${esc(g.key)}</strong></td><td>${g.total}</td>
+    <td>${g.passed}</td><td>${g.failed}</td><td>${g.fpy}%</td></tr>`).join("");
+  const bars = groups.map(g => `<div class="bar-row"><span>${esc(g.key)}</span><span>${g.fpy}% FPY</span>
+    <div class="bar teal"><div style="width:${g.fpy}%"></div></div></div>`).join("");
+  return `<section class="card"><h2>${esc(title)}</h2>${bars}
+    <div class="table-wrap"><table><thead><tr><th></th><th>Inspected</th><th>Pass</th><th>Fail</th><th>FPY</th></tr></thead>
+    <tbody>${rows}</tbody></table></div></section>`;
 }
 function viewReports() {
-  const lines = [...new Set(DB.inspections.map(i => i.line))];
+  const lines = [...new Set(DB.inspections.map(i => i.line).filter(Boolean))];
+  const shifts = [...new Set(DB.inspections.map(i => i.shift).filter(Boolean))];
   const list = [...filteredInspections()].sort((a, b) => b.ts.localeCompare(a.ts));
   const s = statsFor(list);
+  const trend = trendByDay(list);
+  const par = pareto(list);
+  const maxPar = par.length ? par[0].count : 1;
   const rows = list.slice(0, 100).map(i => `<tr>
     <td>${new Date(i.ts).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})}</td>
     <td>${esc(i.sheetName)}<div class="muted small">${esc(i.part)} · ${esc(i.line)} · Shift ${esc(i.shift)}</div></td>
     <td>${esc(i.operator)}</td>
     <td>${esc(Object.entries(i.defects || {}).map(([k, n]) => k + " ×" + n).join(", ") || "—")}</td>
-    <td><span class="pill ${i.result}">${i.result.toUpperCase()}</span></td></tr>`).join("");
+    <td><span class="pill ${i.result}">${i.result.toUpperCase()}</span>${i.queued ? ' <span class="pill queued">QUEUED</span>' : ""}</td></tr>`).join("");
   return `<section class="card"><h2>Reports</h2>
     <div class="row">
+      <div><label class="f">From</label><input type="date" data-filter="from" value="${esc(reportFilter.from)}"></div>
+      <div><label class="f">To</label><input type="date" data-filter="to" value="${esc(reportFilter.to)}"></div>
       <div><label class="f">Line</label><select data-filter="line"><option value="">All lines</option>
         ${lines.map(l => `<option ${reportFilter.line === l ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>
       <div><label class="f">Shift</label><select data-filter="shift"><option value="">All shifts</option>
-        ${["1st", "2nd", "3rd"].map(x => `<option ${reportFilter.shift === x ? "selected" : ""}>${x}</option>`).join("")}</select></div>
+        ${shifts.map(x => `<option ${reportFilter.shift === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
       <div><label class="f">Result</label><select data-filter="result"><option value="">Pass + Fail</option>
         <option value="pass" ${reportFilter.result === "pass" ? "selected" : ""}>Pass</option>
         <option value="fail" ${reportFilter.result === "fail" ? "selected" : ""}>Fail</option></select></div>
     </div>
     <p><strong>${s.total}</strong> inspections · <strong>${s.fpy}%</strong> FPY · ${s.passed} pass · ${s.failed} fail</p>
-    <button class="btn navy" data-act="csv">⬇ EXPORT CSV</button>
-    <div style="height:10px"></div>
-    ${rows ? `<table><thead><tr><th>When</th><th>Sheet</th><th>Operator</th><th>Defects</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>`
+    <div class="btn-row">
+      <button class="btn navy" data-act="csv">⬇ EXPORT CSV (filtered)</button>
+      <button class="btn" data-act="clear-filters">Clear filters</button>
+    </div>
+  </section>
+  <div class="grid cols2">
+    <section class="card"><h2>FPY trend by day</h2>
+      ${trend.length ? trend.map(g => `<div class="bar-row"><span><strong>${esc(g.key)}</strong> <span class="muted small">(${g.total} inspected)</span></span><span>${g.fpy}%</span>
+        <div class="bar ${g.fpy >= 95 ? "green" : "teal"}"><div style="width:${g.fpy}%"></div></div></div>`).join("")
+        : `<div class="empty">No inspections in range.</div>`}
+    </section>
+    <section class="card"><h2>Defect Pareto</h2>
+      ${par.length ? par.slice(0, 10).map(p => `<div class="bar-row"><span><strong>${esc(p.label)}</strong>
+        <span class="muted small">${p.pct}% · cum ${p.cumulative}%</span></span><span>${p.count}</span>
+        <div class="bar"><div style="width:${Math.round(p.count / maxPar * 100)}%"></div></div></div>`).join("")
+        : `<div class="empty">No defects in range.</div>`}
+    </section>
+  </div>
+  <div class="grid cols2">
+    ${breakdownHtml("Per line", groupStats(list, i => i.line).sort((a, b) => b.total - a.total))}
+    ${breakdownHtml("Per shift", groupStats(list, i => "Shift " + i.shift).sort((a, b) => a.key.localeCompare(b.key)))}
+  </div>
+  <section class="card"><h2>Inspections</h2>
+    ${rows ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Sheet</th><th>Operator</th><th>Defects</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : `<div class="empty">No inspections match.</div>`}
   </section>`;
 }
@@ -397,42 +879,133 @@ function exportCsv() {
   a.href = URL.createObjectURL(new Blob([head + body], { type: "text/csv" }));
   a.download = "inspections-" + todayKey(new Date()) + ".csv";
   a.click(); URL.revokeObjectURL(a.href);
-  toast("CSV exported");
+  toast("CSV exported (" + list.length + " rows)");
 }
 
-/* ---------- Access ---------- */
-function viewAccess() {
+/* ---------- Team ---------- */
+function viewTeam() {
   const matrix = ROLES.map(r => `<tr><td><strong>${r}</strong></td>
     <td>${PERMS[r].design ? "✓" : "—"}</td><td>${PERMS[r].inspect ? "✓" : "—"}</td>
     <td>${PERMS[r].reports ? "✓" : "—"}</td><td>${PERMS[r].users ? "✓" : "—"}</td></tr>`).join("");
-  const users = DB.users.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.role)}</td>
-    <td>${can("users") ? `<button class="btn small-btn danger" data-act="del-user" data-id="${u.id}">Remove</button>` : ""}</td></tr>`).join("");
+  const users = DB.users.map(u => `<tr>
+    <td><strong>${esc(u.name)}</strong>${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ""}</td>
+    <td>${can("users")
+      ? `<select class="role-select" data-user-role="${esc(u.id)}" aria-label="Role for ${esc(u.name)}">
+           ${ROLES.map(r => `<option value="${r}" ${u.role === r ? "selected" : ""}>${r}</option>`).join("")}</select>`
+      : esc(u.role)}</td>
+    <td>${can("users") ? `<button class="btn small-btn danger" data-act="del-user" data-id="${esc(u.id)}">Remove</button>` : ""}</td></tr>`).join("");
+  const invites = DB.invites.map(inv => `<tr><td>${esc(inv.email)}</td><td>${esc(inv.role)}</td>
+    <td><span class="pill ${esc(inv.status)}">${esc(inv.status)}</span></td>
+    <td class="muted small">${inv.ts ? new Date(inv.ts).toLocaleDateString() : ""}</td></tr>`).join("");
   return `
-  <section class="card"><h2>Role-based access</h2>
-    <p class="muted">You are acting as <strong>${esc(DB.role)}</strong>. Switch roles at the top to see permissions change.
-    In production, Supabase login + row-level security enforces this on the server (see supabase/schema.sql).</p>
-    <table><thead><tr><th>Role</th><th>Design sheets</th><th>Inspect</th><th>Reports</th><th>Manage users</th></tr></thead>
-    <tbody>${matrix}</tbody></table>
-  </section>
-  <section class="card"><h2>Users</h2>
-    ${users ? `<table><thead><tr><th>Name</th><th>Role</th><th></th></tr></thead><tbody>${users}</tbody></table>` : `<div class="empty">No users.</div>`}
-    ${can("users") ? `<h3>Add user</h3><div class="row">
+  <section class="card"><h2>Team${DB.org.name ? " — " + esc(DB.org.name) : ""}</h2>
+    <p class="muted">You are acting as <strong>${esc(DB.role)}</strong>${LIVE ? " (from your organization profile)" : " (switch roles at the top in demo mode)"}.
+    ${LIVE ? "Row-level security enforces these permissions on the server." : "In live mode, Supabase login + row-level security enforces this on the server."}</p>
+    ${users ? `<div class="table-wrap"><table><thead><tr><th>Member</th><th>Role</th><th></th></tr></thead><tbody>${users}</tbody></table></div>`
+      : `<div class="empty">No members yet.</div>`}
+    ${can("users") ? `<h3>Invite by email</h3>
+      <div class="row">
+        <input type="email" id="inviteEmail" placeholder="teammate@company.com" aria-label="Invite email">
+        <select id="inviteRole" aria-label="Invite role">${ROLES.map(r => `<option ${r === "inspector" ? "selected" : ""}>${r}</option>`).join("")}</select>
+        <button class="btn primary narrow" data-act="invite">INVITE</button>
+      </div>
+      <p class="muted small">The invite is recorded here${LIVE ? " and in your organization" : ""}. ${LIVE
+        ? "Ask them to sign up with this email; an Admin then confirms their role."
+        : "In live mode the invitee signs up with this email and an Admin confirms their role."}</p>`
+      : `<p class="muted small">Only Admin can invite members or change roles.</p>`}
+    ${invites ? `<h3>Invites</h3><div class="table-wrap"><table><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Sent</th></tr></thead><tbody>${invites}</tbody></table></div>` : ""}
+    ${!LIVE && can("users") ? `<h3>Add demo user</h3><div class="row">
       <input type="text" id="newUserName" placeholder="Name">
       <select id="newUserRole">${ROLES.map(r => `<option>${r}</option>`).join("")}</select>
-      <button class="btn primary narrow" data-act="add-user">+ ADD</button></div>`
-      : `<p class="muted small">Only Admin can manage users.</p>`}
+      <button class="btn narrow" data-act="add-user">+ ADD</button></div>` : ""}
   </section>
-  <section class="card"><h2>Demo data</h2>
+  <section class="card"><h2>Role-based access</h2>
+    <div class="table-wrap"><table><thead><tr><th>Role</th><th>Design sheets</th><th>Inspect</th><th>Reports</th><th>Manage users</th></tr></thead>
+    <tbody>${matrix}</tbody></table></div>
+  </section>
+  ${!LIVE ? `<section class="card"><h2>Demo data</h2>
     <p class="muted">Sample sheet, users, and inspections are labeled "(sample)". Remove them before real use.</p>
     <div class="btn-row">
       <button class="btn danger" data-act="remove-sample">Remove sample data</button>
       <button class="btn" data-act="reset-demo">Reset demo</button>
+    </div></section>` : ""}`;
+}
+
+/* ---------- Settings ---------- */
+function viewSettings() {
+  const o = DB.org;
+  return `<section class="card"><h2>Organization settings</h2>
+    <p class="muted">Plan: <strong>${esc(o.plan || "free")}</strong> · Mode: <strong>${LIVE ? "Live (Supabase)" : "Demo (this device)"}</strong>
+    ${DB.queue.length ? ` · <strong>${DB.queue.length} queued</strong> <button class="btn small-btn" data-act="sync-now">Sync now</button>` : ""}</p>
+    <label class="f" for="setOrgName">Organization name</label>
+    <input type="text" id="setOrgName" value="${esc(o.name)}" placeholder="e.g. Acme Automotive">
+    <label class="f" for="setPlant">Plant</label>
+    <input type="text" id="setPlant" value="${esc(o.plant)}" placeholder="e.g. Plant 1 — Jasper">
+    <label class="f" for="setLines">Lines (one per line)</label>
+    <textarea id="setLines">${esc((o.lines || []).join("\n"))}</textarea>
+    <label class="f" for="setShifts">Shifts (one per line)</label>
+    <textarea id="setShifts">${esc((o.shifts || []).join("\n"))}</textarea>
+    <div style="height:14px"></div>
+    <button class="btn primary" style="width:100%" data-act="save-settings">SAVE SETTINGS</button>
+    <p class="muted small">Lines appear as suggestions in the sheet designer; shifts appear on the Inspect start screen. Only Admin can open this view.</p>
+  </section>`;
+}
+
+/* ---------- Audit ---------- */
+function viewAudit() {
+  const rows = DB.audit.slice(0, 100).map(a => `<tr>
+    <td>${new Date(a.ts).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})}</td>
+    <td><strong>${esc(a.event.replace(/_/g, " "))}</strong><div class="muted small">${esc(a.detail)}</div></td>
+    <td>${esc(a.actor)}</td></tr>`).join("");
+  return `<section class="card"><h2>Audit log</h2>
+    <p class="muted">Sheet created/published, inspections submitted, role changes, invites, and settings changes.</p>
+    ${rows ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Event</th><th>By</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<div class="empty">No events yet. Publish a sheet or submit an inspection.</div>`}
+  </section>`;
+}
+
+/* ---------- Pricing (display only, no checkout) ---------- */
+function viewPricing() {
+  const plans = [
+    { id: "free", name: "Free", price: "$0", per: "forever, one line",
+      features: ["1 line, up to 5 users", "Flexible check sheet designer", "Fast inspection + offline queue", "Dashboard FPY + CSV export", "Demo / single-plant use"] },
+    { id: "plant", name: "Plant", price: "$49", per: "per plant / month, at launch", featured: true,
+      features: ["Unlimited lines & shifts", "Unlimited inspectors", "Team invites + role permissions", "Reports: trend, Pareto, per-line/shift", "Audit log", "Cloud sync across devices"] },
+    { id: "enterprise", name: "Enterprise", price: "Custom", per: "multi-plant",
+      features: ["Multiple plants / organizations", "SSO and advanced access control", "API + data export", "Priority support", "Custom retention"] }
+  ];
+  return `<section class="card"><h2>Pricing</h2>
+    <p class="muted">Paid plans are not open yet — this page is a preview only, there is no checkout.
+    Join the waitlist and we will email you at launch.</p></section>
+  <div class="pricing">${plans.map(p => `
+    <div class="plan ${p.featured ? "featured" : ""}">
+      <h3>${esc(p.name)}${p.featured ? ' <span class="pill pub">Most popular</span>' : ""}</h3>
+      <div class="price">${esc(p.price)}</div><div class="per">${esc(p.per)}</div>
+      <ul>${p.features.map(f => `<li>${esc(f)}</li>`).join("")}</ul>
+    </div>`).join("")}
+  </div>
+  <section class="card" style="margin-top:14px"><h2>Join the waitlist</h2>
+    <div class="row">
+      <input type="email" id="waitlistEmail" placeholder="you@company.com" aria-label="Waitlist email">
+      <select id="waitlistPlan" aria-label="Plan of interest">
+        <option value="plant">Plant</option><option value="enterprise">Enterprise</option><option value="free">Free</option>
+      </select>
+      <button class="btn primary narrow" data-act="waitlist">JOIN WAITLIST</button>
     </div>
+    <p class="muted small">${DB.waitlist.length
+      ? "On this device: " + DB.waitlist.map(w => esc(w.email) + " (" + esc(w.plan) + ")").join(", ")
+      : "No waitlist sign-ups on this device yet."} No payment is taken.</p>
   </section>`;
 }
 
 /* ---------- Render + events ---------- */
 function render() {
+  if (!inBrowser) return;
+  if (authView || (LIVE && !session)) {
+    $tabs.innerHTML = "";
+    $app.innerHTML = viewAuth();
+    return;
+  }
   const views = allowedViews();
   if (!views.includes(view)) view = views[0];
   $tabs.innerHTML = views.map(v =>
@@ -441,124 +1014,294 @@ function render() {
     view === "dashboard" ? viewDashboard() :
     view === "inspect" ? viewInspect() :
     view === "sheets" ? viewSheets() :
-    view === "reports" ? viewReports() : viewAccess();
+    view === "reports" ? viewReports() :
+    view === "team" ? viewTeam() :
+    view === "settings" ? viewSettings() :
+    view === "audit" ? viewAudit() : viewPricing();
   if (view === "inspect" && inspectState) startTimer();
 }
-document.addEventListener("click", e => {
-  const tab = e.target.closest("[data-view]");
-  if (tab) { view = tab.dataset.view; render(); window.scrollTo(0, 0); return; }
-  const b = e.target.closest("[data-act]");
-  if (!b) return;
-  const act = b.dataset.act;
-  const sheet = designId ? DB.sheets.find(s => s.id === designId) : null;
-  if (act === "start-inspect") {
-    inspectState = { sheetId: document.getElementById("inSheet").value,
-      shift: document.getElementById("inShift").value,
-      operator: document.getElementById("inOperator").value,
-      answers: {}, startedAt: Date.now(), lastResult: null };
-    render(); window.scrollTo(0, 0);
-  } else if (act === "stop-inspect") { clearInterval(inspectState.timerId); inspectState = null; render(); }
-  else if (act === "submit-next") submitInspection();
-  else if (act === "pf") { inspectState.answers[b.dataset.f] = b.dataset.v; render(); }
-  else if (act === "choice") { inspectState.answers[b.dataset.f] = b.dataset.v; render(); }
-  else if (act === "count") {
-    const f = b.dataset.f;
-    inspectState.answers[f] = Math.max(0, (Number(inspectState.answers[f]) || 0) + Number(b.dataset.d));
-    render();
-  }
-  else if (act === "new-sheet") {
-    const s = { id: uid(), name: "New check sheet", part: "", line: "", station: "",
-      status: "draft", version: 1,
-      fields: [{ id: uid(), type: "passfail", label: "Visual check OK", required: true }] };
-    DB.sheets.unshift(s); save(); designId = s.id; render();
-  }
-  else if (act === "design") { designId = b.dataset.id; render(); window.scrollTo(0, 0); }
-  else if (act === "back-sheets") { designId = null; render(); }
-  else if (act === "toggle-pub") {
-    const s = DB.sheets.find(x => x.id === b.dataset.id);
-    s.status = s.status === "published" ? "draft" : "published";
-    if (s.status === "published") s.version = (s.version || 1) + 1;
-    save(); toast(s.name + ": " + s.status); render();
-  }
-  else if (act === "dup-sheet") {
-    const s = DB.sheets.find(x => x.id === b.dataset.id);
-    const copy = JSON.parse(JSON.stringify(s));
-    copy.id = uid(); copy.name += " (copy)"; copy.status = "draft"; copy.version = 1;
-    copy.fields.forEach(f => { f.id = uid(); }); delete copy.sample;
-    DB.sheets.unshift(copy); save(); toast("Duplicated"); render();
-  }
-  else if (act === "del-sheet") {
-    if (!confirm("Delete this check sheet?")) return;
-    DB.sheets = DB.sheets.filter(x => x.id !== b.dataset.id);
-    if (designId === b.dataset.id) designId = null;
-    save(); render();
-  }
-  else if (act === "add-field" && sheet) {
-    const type = document.getElementById("newType").value;
-    const f = { id: uid(), type, label: "New check", required: true };
-    if (type === "numeric") { f.lsl = 0; f.usl = 100; }
-    if (type === "dropdown") f.options = ["OK", "Not OK"];
-    sheet.fields.push(f); save(); render();
-  }
-  else if (act === "del-field" && sheet) { sheet.fields.splice(Number(b.dataset.i), 1); save(); render(); }
-  else if (act === "move" && sheet) {
-    const i = Number(b.dataset.i), j = i + Number(b.dataset.d);
-    if (j < 0 || j >= sheet.fields.length) return;
-    [sheet.fields[i], sheet.fields[j]] = [sheet.fields[j], sheet.fields[i]];
-    save(); render();
-  }
-  else if (act === "csv") exportCsv();
-  else if (act === "add-user") {
-    const name = document.getElementById("newUserName").value.trim();
-    if (!name) { toast("Enter a name"); return; }
-    DB.users.push({ id: uid(), name, role: document.getElementById("newUserRole").value });
-    save(); render();
-  }
-  else if (act === "del-user") { DB.users = DB.users.filter(u => u.id !== b.dataset.id); save(); render(); }
-  else if (act === "remove-sample") {
-    DB.users = DB.users.filter(u => !u.sample);
-    DB.sheets = DB.sheets.filter(s => !s.sample);
-    DB.inspections = DB.inspections.filter(i => !i.sample);
-    designId = null; inspectState = null; save(); toast("Sample data removed"); render();
-  }
-  else if (act === "reset-demo") {
-    if (!confirm("Reset all demo data?")) return;
-    DB = seedData(); $role.value = DB.role; designId = null; inspectState = null; save(); render();
-  }
-});
-document.addEventListener("input", e => {
-  const el = e.target;
-  if (el.dataset.num && inspectState) {
-    inspectState.answers[el.dataset.num] = el.value;
-    const sheet = DB.sheets.find(s => s.id === inspectState.sheetId);
-    const f = sheet.fields.find(x => x.id === el.dataset.num);
-    const spec = el.parentElement.querySelector(".spec");
-    if (spec && f) {
-      const ok = fieldDone(f, el.value) && !fieldFailed(f, el.value);
-      const ng = fieldFailed(f, el.value);
-      spec.className = "spec " + (ok ? "ok" : ng ? "ng" : "");
-      spec.innerHTML = (f.lsl == null ? "—" : f.lsl) + " to " + (f.usl == null ? "—" : f.usl) +
-        "<br>" + (ok ? "IN SPEC" : ng ? "OUT OF SPEC" : "spec");
+if (inBrowser) {
+  if ($role) $role.addEventListener("change", onRoleSwitch);
+  document.addEventListener("click", e => {
+    const tab = e.target.closest("[data-view]");
+    if (tab) { view = tab.dataset.view; render(); window.scrollTo(0, 0); return; }
+    const b = e.target.closest("[data-act]");
+    if (!b) return;
+    const act = b.dataset.act;
+    const sheet = designId ? DB.sheets.find(s => s.id === designId) : null;
+    if (act === "open-auth") { authView = true; authError = ""; render(); }
+    else if (act === "close-auth") { authView = false; render(); }
+    else if (act === "auth-mode") { authMode = b.dataset.mode; authError = ""; render(); }
+    else if (act === "auth-login") authLogin();
+    else if (act === "auth-signup") authSignup();
+    else if (act === "demo-login") {
+      const name = document.getElementById("demoName").value.trim();
+      const email = document.getElementById("demoEmail").value.trim();
+      DB.demoUser = { name: name || "Demo user", email }; save();
+      authView = false; toast("Demo identity set"); renderHeader(); render();
     }
-    return;
-  }
-  if (el.dataset.text && inspectState) { inspectState.answers[el.dataset.text] = el.value; return; }
-  if (el.dataset.check && inspectState) { inspectState.answers[el.dataset.check] = el.checked; render(); return; }
-  const sheet = designId ? DB.sheets.find(s => s.id === designId) : null;
-  if (sheet && el.dataset.meta) { sheet[el.dataset.meta] = el.value; save(); return; }
-  if (sheet && el.dataset.bind) {
-    const f = sheet.fields[Number(el.dataset.i)];
-    const k = el.dataset.bind;
-    if (k === "required") f.required = el.checked;
-    else if (k === "usl" || k === "lsl") f[k] = el.value === "" ? null : Number(el.value);
-    else if (k === "options") f.options = el.value.split("\n").map(x => x.trim()).filter(Boolean);
-    else f[k] = el.value;
-    save();
-  }
-});
-document.addEventListener("change", e => {
-  const el = e.target;
-  if (el.dataset.filter) { reportFilter[el.dataset.filter] = el.value; render(); }
-  if (designId && el.dataset.bind) render(); // refresh preview after editing a field
-});
-render();
+    else if (act === "logout") logout();
+    else if (act === "sync-now") syncQueue();
+    else if (act === "start-inspect") {
+      inspectState = { sheetId: document.getElementById("inSheet").value,
+        shift: document.getElementById("inShift").value,
+        operator: document.getElementById("inOperator").value,
+        answers: {}, startedAt: Date.now(), lastResult: null, lastQueued: false };
+      render(); window.scrollTo(0, 0);
+    } else if (act === "stop-inspect") { clearInterval(inspectState.timerId); inspectState = null; render(); }
+    else if (act === "submit-next") submitInspection();
+    else if (act === "pf") { inspectState.answers[b.dataset.f] = b.dataset.v; render(); }
+    else if (act === "choice") { inspectState.answers[b.dataset.f] = b.dataset.v; render(); }
+    else if (act === "count") {
+      const f = b.dataset.f;
+      inspectState.answers[f] = Math.max(0, (Number(inspectState.answers[f]) || 0) + Number(b.dataset.d));
+      render();
+    }
+    else if (act === "new-sheet") {
+      const s = { id: LIVE ? uuid() : uid(), name: "New check sheet", part: "", line: (DB.org.lines || [])[0] || "", station: "",
+        status: "draft", version: 1,
+        fields: [{ id: uid(), type: "passfail", label: "Visual check OK", required: true }] };
+      DB.sheets.unshift(s); save(); designId = s.id;
+      logAudit("sheet_created", s.name); syncSheet(s); render();
+    }
+    else if (act === "design") { designId = b.dataset.id; render(); window.scrollTo(0, 0); }
+    else if (act === "back-sheets") { designId = null; render(); }
+    else if (act === "toggle-pub") {
+      const s = DB.sheets.find(x => x.id === b.dataset.id);
+      s.status = s.status === "published" ? "draft" : "published";
+      if (s.status === "published") s.version = (s.version || 1) + 1;
+      delete s.sample;
+      save(); logAudit(s.status === "published" ? "sheet_published" : "sheet_unpublished",
+        s.name + " v" + (s.version || 1));
+      syncSheet(s); toast(s.name + ": " + s.status); render();
+    }
+    else if (act === "dup-sheet") {
+      const s = DB.sheets.find(x => x.id === b.dataset.id);
+      const copy = JSON.parse(JSON.stringify(s));
+      copy.id = LIVE ? uuid() : uid(); copy.name += " (copy)"; copy.status = "draft"; copy.version = 1;
+      copy.fields.forEach(f => { f.id = uid(); }); delete copy.sample;
+      DB.sheets.unshift(copy); save();
+      logAudit("sheet_created", copy.name); syncSheet(copy);
+      toast("Duplicated"); render();
+    }
+    else if (act === "del-sheet") {
+      if (!confirm("Delete this check sheet?")) return;
+      const s = DB.sheets.find(x => x.id === b.dataset.id);
+      DB.sheets = DB.sheets.filter(x => x.id !== b.dataset.id);
+      if (designId === b.dataset.id) designId = null;
+      save(); logAudit("sheet_deleted", s ? s.name : b.dataset.id);
+      if (LIVE && session && isUuid(b.dataset.id)) {
+        liveWrite(sbFetch(rest("check_sheets", "id=eq." + b.dataset.id),
+          { method: "DELETE", prefer: "return=minimal" }), "Sheet delete failed");
+      }
+      render();
+    }
+    else if (act === "add-field" && sheet) {
+      const type = document.getElementById("newType").value;
+      const f = { id: uid(), type, label: "New check", required: true };
+      if (type === "numeric") { f.lsl = 0; f.usl = 100; }
+      if (type === "dropdown") f.options = ["OK", "Not OK"];
+      sheet.fields.push(f); delete sheet.sample; save(); scheduleSheetSync(sheet); render();
+    }
+    else if (act === "del-field" && sheet) {
+      sheet.fields.splice(Number(b.dataset.i), 1); save(); scheduleSheetSync(sheet); render();
+    }
+    else if (act === "move" && sheet) {
+      const i = Number(b.dataset.i), j = i + Number(b.dataset.d);
+      if (j < 0 || j >= sheet.fields.length) return;
+      [sheet.fields[i], sheet.fields[j]] = [sheet.fields[j], sheet.fields[i]];
+      save(); scheduleSheetSync(sheet); render();
+    }
+    else if (act === "csv") exportCsv();
+    else if (act === "clear-filters") {
+      reportFilter = { from: "", to: "", line: "", shift: "", result: "" }; render();
+    }
+    else if (act === "invite") {
+      const email = document.getElementById("inviteEmail").value.trim().toLowerCase();
+      const role = document.getElementById("inviteRole").value;
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast("Enter a valid email"); return; }
+      if (DB.invites.some(i => i.email === email && i.status === "pending")) {
+        toast("Already invited: " + email); return;
+      }
+      const inv = { id: uuid(), email, role, status: "pending", ts: new Date().toISOString() };
+      DB.invites.unshift(inv); save();
+      logAudit("invite_sent", email + " as " + role);
+      if (LIVE && session) {
+        liveWrite(sbFetch(rest("invites"), { method: "POST", prefer: "return=minimal",
+          body: { id: inv.id, org_id: DB.org.id, email, role, invited_by: session.user.id } }),
+          "Invite sync failed");
+      }
+      toast("Invite recorded for " + email); render();
+    }
+    else if (act === "add-user") {
+      const name = document.getElementById("newUserName").value.trim();
+      if (!name) { toast("Enter a name"); return; }
+      DB.users.push({ id: uid(), name, email: "", role: document.getElementById("newUserRole").value });
+      save(); render();
+    }
+    else if (act === "del-user") {
+      const u = DB.users.find(x => x.id === b.dataset.id);
+      DB.users = DB.users.filter(x => x.id !== b.dataset.id);
+      save(); logAudit("user_removed", u ? u.name : b.dataset.id);
+      if (LIVE && session && isUuid(b.dataset.id)) {
+        liveWrite(sbFetch(rest("profiles", "id=eq." + b.dataset.id),
+          { method: "DELETE", prefer: "return=minimal" }), "Remove failed");
+      }
+      render();
+    }
+    else if (act === "save-settings") {
+      DB.org.name = document.getElementById("setOrgName").value.trim();
+      DB.org.plant = document.getElementById("setPlant").value.trim();
+      DB.org.lines = document.getElementById("setLines").value.split("\n").map(x => x.trim()).filter(Boolean);
+      DB.org.shifts = document.getElementById("setShifts").value.split("\n").map(x => x.trim()).filter(Boolean);
+      delete DB.org.sample;
+      save(); logAudit("settings_changed", DB.org.name + " · " + DB.org.plant);
+      if (LIVE && session && isUuid(DB.org.id)) {
+        liveWrite(sbFetch(rest("organizations", "id=eq." + DB.org.id), { method: "PATCH",
+          prefer: "return=minimal",
+          body: { name: DB.org.name, plant: DB.org.plant, lines: DB.org.lines, shifts: DB.org.shifts } }),
+          "Settings sync failed");
+      }
+      toast("Settings saved"); renderHeader(); render();
+    }
+    else if (act === "waitlist") {
+      const email = document.getElementById("waitlistEmail").value.trim().toLowerCase();
+      const plan = document.getElementById("waitlistPlan").value;
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast("Enter a valid email"); return; }
+      if (!DB.waitlist.some(w => w.email === email)) {
+        DB.waitlist.push({ email, plan, ts: new Date().toISOString() }); save();
+      }
+      if (LIVE) {
+        sbFetch(rest("waitlist"), { method: "POST", prefer: "return=minimal",
+          body: { email, plan } })
+          .then(() => toast("You are on the waitlist"))
+          .catch(() => toast("Saved on this device (waitlist sync unavailable)"));
+      } else {
+        toast("You are on the waitlist (saved on this device)");
+      }
+      render();
+    }
+    else if (act === "remove-sample") {
+      DB.users = DB.users.filter(u => !u.sample);
+      DB.sheets = DB.sheets.filter(s => !s.sample);
+      DB.inspections = DB.inspections.filter(i => !i.sample);
+      if (DB.org.sample) { DB.org.name = ""; DB.org.plant = ""; delete DB.org.sample; }
+      designId = null; inspectState = null; save(); toast("Sample data removed"); render();
+    }
+    else if (act === "reset-demo") {
+      if (!confirm("Reset all demo data?")) return;
+      DB = seedData(); designId = null; inspectState = null; view = "dashboard";
+      save(); renderHeader(); render();
+    }
+  });
+  document.addEventListener("input", e => {
+    const el = e.target;
+    if (el.dataset.num && inspectState) {
+      inspectState.answers[el.dataset.num] = el.value;
+      const sheet = DB.sheets.find(s => s.id === inspectState.sheetId);
+      const f = sheet.fields.find(x => x.id === el.dataset.num);
+      const spec = el.parentElement.querySelector(".spec");
+      if (spec && f) {
+        const ok = fieldDone(f, el.value) && !fieldFailed(f, el.value);
+        const ng = fieldFailed(f, el.value);
+        spec.className = "spec " + (ok ? "ok" : ng ? "ng" : "");
+        spec.innerHTML = (f.lsl == null ? "—" : f.lsl) + " to " + (f.usl == null ? "—" : f.usl) +
+          "<br>" + (ok ? "IN SPEC" : ng ? "OUT OF SPEC" : "spec");
+      }
+      return;
+    }
+    if (el.dataset.text && inspectState) { inspectState.answers[el.dataset.text] = el.value; return; }
+    if (el.dataset.check && inspectState) { inspectState.answers[el.dataset.check] = el.checked; render(); return; }
+    const sheet = designId ? DB.sheets.find(s => s.id === designId) : null;
+    if (sheet && el.dataset.meta) {
+      sheet[el.dataset.meta] = el.value; delete sheet.sample;
+      save(); scheduleSheetSync(sheet); return;
+    }
+    if (sheet && el.dataset.bind) {
+      const f = sheet.fields[Number(el.dataset.i)];
+      const k = el.dataset.bind;
+      if (k === "required") f.required = el.checked;
+      else if (k === "usl" || k === "lsl") f[k] = el.value === "" ? null : Number(el.value);
+      else if (k === "options") f.options = el.value.split("\n").map(x => x.trim()).filter(Boolean);
+      else f[k] = el.value;
+      delete sheet.sample;
+      save(); scheduleSheetSync(sheet);
+    }
+  });
+  document.addEventListener("change", e => {
+    const el = e.target;
+    if (el.dataset.filter) { reportFilter[el.dataset.filter] = el.value; render(); return; }
+    if (el.dataset.userRole) {
+      const u = DB.users.find(x => x.id === el.dataset.userRole);
+      if (u && can("users")) {
+        const old = u.role; u.role = el.value; delete u.sample; save();
+        logAudit("role_changed", u.name + ": " + old + " → " + u.role);
+        if (LIVE && session && isUuid(u.id)) {
+          liveWrite(sbFetch(rest("profiles", "id=eq." + u.id), { method: "PATCH",
+            prefer: "return=minimal", body: { role: u.role } }), "Role sync failed");
+        }
+        toast(u.name + " is now " + u.role); render();
+      }
+      return;
+    }
+    if (designId && el.dataset.bind) render(); // refresh preview after editing a field
+  });
+  /* Shop-floor keyboard shortcuts: P pass, F fail (next unanswered
+     pass/fail), Enter submit & next when required checks are complete.
+     Ignored while typing in any input/textarea/select. */
+  document.addEventListener("keydown", e => {
+    if (view !== "inspect" || !inspectState || e.metaKey || e.ctrlKey || e.altKey) return;
+    const t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+    const sheet = DB.sheets.find(s => s.id === inspectState.sheetId);
+    if (!sheet) return;
+    const key = e.key.toLowerCase();
+    if (key === "p" || key === "f") {
+      const next = sheet.fields.find(f => f.type === "passfail" && !fieldDone(f, inspectState.answers[f.id]));
+      if (next) {
+        inspectState.answers[next.id] = key === "p" ? "pass" : "fail";
+        e.preventDefault(); render();
+      }
+    } else if (e.key === "Enter") {
+      const complete = sheet.fields.filter(f => f.required)
+        .every(f => fieldDone(f, inspectState.answers[f.id]));
+      if (complete) { e.preventDefault(); submitInspection(); }
+    }
+  });
+  window.addEventListener("online", () => { toast("Back online — syncing queue"); syncQueue(); });
+  window.addEventListener("offline", () => toast("Offline — inspections will queue"));
+
+  /* ---------- Init ---------- */
+  renderHeader();
+  render();
+  (async () => {
+    if (LIVE && session) {
+      try {
+        if (await refreshSession()) {
+          await loadLiveData();
+          authView = false;
+          renderHeader(); render();
+          syncQueue();
+        } else {
+          authView = true; renderHeader(); render();
+        }
+      } catch (e) {
+        authError = "Could not load your organization: " + e.message +
+          " Showing locally cached data; check connection and try logging in again.";
+        authView = !session;
+        renderHeader(); render();
+        if (!authView) toast(authError);
+      }
+    } else {
+      if (LIVE && !session) authView = true;
+      renderHeader(); render();
+      syncQueue(); // demo: mark any queued inspections synced
+    }
+  })();
+}
+
+/* Node export for tests/logic.test.js (ignored in the browser). */
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { PERMS, ROLES, canFor, statsFor, fieldDone, fieldFailed,
+    groupStats, trendByDay, pareto, enqueue, dequeue, esc, todayKey, isUuid };
+}
