@@ -40,6 +40,7 @@ create table if not exists profiles (
 -- Upgrade path from schema v1:
 alter table profiles add column if not exists org_id uuid references organizations(id) on delete cascade;
 alter table profiles add column if not exists email text not null default '';
+alter table profiles add column if not exists active boolean not null default true;
 
 create table if not exists check_sheets (
   id uuid primary key default gen_random_uuid(),
@@ -129,6 +130,19 @@ language sql stable security definer set search_path = public as $$
   select exists (select 1 from profiles where org_id = p_org)
 $$;
 
+-- Invite acceptance check (security definer avoids RLS recursion): true only
+-- when a pending invite exists for the caller's email with exactly this
+-- org + role, so an invitee cannot self-assign a different org or role.
+create or replace function public.has_pending_invite(p_org uuid, p_role app_role)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from invites
+    where org_id = p_org and role = p_role and status = 'pending'
+      and lower(email) = lower(auth.jwt() ->> 'email')
+  )
+$$;
+
 -- Backwards-compatible alias from schema v1:
 create or replace function public.my_role() returns app_role
 language sql stable security definer set search_path = public as $$
@@ -160,6 +174,12 @@ alter table waitlist enable row level security;
 drop policy if exists org_read on organizations;
 create policy org_read on organizations for select to authenticated
   using (id = public.current_org_id());
+-- Bootstrap window: a just-created org has no profiles yet, so its creator
+-- (profile not yet inserted) may read it. Once any profile exists this
+-- policy no longer applies and org_read governs.
+drop policy if exists org_select_bootstrap_orphan on organizations;
+create policy org_select_bootstrap_orphan on organizations for select to authenticated
+  using (not public.org_has_profiles(id));
 drop policy if exists org_insert on organizations;
 create policy org_insert on organizations for insert to authenticated
   with check (true);
@@ -182,6 +202,12 @@ create policy profiles_read on profiles for select to authenticated
 drop policy if exists profiles_insert_self on profiles;
 create policy profiles_insert_self on profiles for insert to authenticated
   with check (id = auth.uid() and not public.org_has_profiles(org_id));
+-- Invite acceptance: insert own profile only into the inviting org with
+-- exactly the invited role, backed by a pending invite for this email.
+drop policy if exists profiles_insert_invited on profiles;
+create policy profiles_insert_invited on profiles for insert to authenticated
+  with check (id = auth.uid()
+              and public.has_pending_invite(org_id, role));
 drop policy if exists profiles_admin_insert on profiles;
 create policy profiles_admin_insert on profiles for insert to authenticated
   with check (public.current_role() = 'admin' and org_id = public.current_org_id());
@@ -237,10 +263,24 @@ create policy inspections_admin_delete on inspections for delete to authenticate
   using (org_id = public.current_org_id() and public.current_role() = 'admin');
 
 -- invites: admin manages, supervisor can view pending invites in the org.
+-- The invitee (matched by JWT email, before any profile exists) can read
+-- their own pending invite and mark it accepted; the update check pins
+-- org+role to the profile they just created, so acceptance cannot be used
+-- to move the invite to another org or escalate its role.
 drop policy if exists invites_read on invites;
 create policy invites_read on invites for select to authenticated
   using (org_id = public.current_org_id()
          and public.current_role() in ('admin','supervisor'));
+drop policy if exists invites_invitee_read on invites;
+create policy invites_invitee_read on invites for select to authenticated
+  using (lower(email) = lower(auth.jwt() ->> 'email'));
+drop policy if exists invites_invitee_update on invites;
+create policy invites_invitee_update on invites for update to authenticated
+  using (lower(email) = lower(auth.jwt() ->> 'email') and status = 'pending')
+  with check (lower(email) = lower(auth.jwt() ->> 'email')
+              and status = 'accepted'
+              and org_id = public.current_org_id()
+              and role = public.current_role());
 drop policy if exists invites_admin_write on invites;
 create policy invites_admin_write on invites for all to authenticated
   using (org_id = public.current_org_id() and public.current_role() = 'admin')
@@ -277,14 +317,3 @@ grant select, insert, update, delete on organizations, profiles, check_sheets,
 --   insert into profiles (id, org_id, name, email, role) values
 --     ('00000000-0000-0000-0000-000000000000', '<org-id>', 'Your Name',
 --      'you@example.com', 'admin');
--- Live-test fix (2026-12-19): existing DBs may predate v2 columns, and the
--- app's INSERT ... ON CONFLICT (id) DO NOTHING into organizations also needs
--- a SELECT policy that matches the just-created orphan org (no profiles yet),
--- otherwise first login fails with an organizations RLS error.
-alter table public.profiles add column if not exists active boolean not null default true;
-drop policy if exists org_select_bootstrap_orphan on public.organizations;
-create policy org_select_bootstrap_orphan on public.organizations for select to authenticated using (not public.org_has_profiles(id));
--- Live-test fix: orphan-org SELECT policy for ON CONFLICT bootstrap insert.
-alter table public.profiles add column if not exists active boolean not null default true;
-drop policy if exists org_select_bootstrap_orphan on public.organizations;
-create policy org_select_bootstrap_orphan on public.organizations for select to authenticated using (not public.org_has_profiles(id));
