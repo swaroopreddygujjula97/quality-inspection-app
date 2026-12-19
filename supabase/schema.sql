@@ -277,3 +277,10 @@ grant select, insert, update, delete on organizations, profiles, check_sheets,
 --   insert into profiles (id, org_id, name, email, role) values
 --     ('00000000-0000-0000-0000-000000000000', '<org-id>', 'Your Name',
 --      'you@example.com', 'admin');
+-- Live-test fix (2026-12-19): existing DBs may predate v2 columns, and the
+-- app's INSERT ... ON CONFLICT (id) DO NOTHING into organizations also needs
+-- a SELECT policy that matches the just-created orphan org (no profiles yet),
+-- otherwise first login fails with an organizations RLS error.
+alter table public.profiles add column if not exists active boolean not null default true;
+drop policy if exists org_select_bootstrap_orphan on public.organizations;
+create policy org_select_bootstrap_orphan on public.organizations for select to authenticated using (not public.org_has_profiles(id));
