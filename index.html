@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Quality Inspection — Shop Floor</title>
+<meta name="theme-color" content="#0b2545">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">QI</div>
+    <div>
+      <div class="brand-name">Quality Inspection</div>
+      <div class="brand-sub">High-volume automotive shop floor</div>
+    </div>
+  </div>
+  <div class="role-box">
+    <label for="roleSelect">Role</label>
+    <select id="roleSelect" aria-label="Active role">
+      <option value="admin">Admin</option>
+      <option value="supervisor">Supervisor</option>
+      <option value="inspector">Inspector</option>
+      <option value="viewer">Viewer</option>
+    </select>
+    <span id="modeBadge" class="badge">Demo mode</span>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs" aria-label="Main"></nav>
+
+<main id="app" class="app"></main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
