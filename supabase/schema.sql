@@ -124,6 +124,11 @@ language sql stable security definer set search_path = public as $$
   select role from profiles where id = auth.uid()
 $$;
 
+create or replace function public.org_has_profiles(p_org uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from profiles where org_id = p_org)
+$$;
+
 -- Backwards-compatible alias from schema v1:
 create or replace function public.my_role() returns app_role
 language sql stable security definer set search_path = public as $$
@@ -176,7 +181,7 @@ create policy profiles_read on profiles for select to authenticated
   using (org_id = public.current_org_id() or id = auth.uid());
 drop policy if exists profiles_insert_self on profiles;
 create policy profiles_insert_self on profiles for insert to authenticated
-  with check (id = auth.uid());
+  with check (id = auth.uid() and not public.org_has_profiles(org_id));
 drop policy if exists profiles_admin_insert on profiles;
 create policy profiles_admin_insert on profiles for insert to authenticated
   with check (public.current_role() = 'admin' and org_id = public.current_org_id());
