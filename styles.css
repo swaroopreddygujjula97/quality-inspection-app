@@ -161,3 +161,66 @@ th{color:var(--muted);font-size:13px;text-transform:uppercase;letter-spacing:.04
 .table-wrap{overflow-x:auto}
 select.role-select{min-height:52px;width:auto;font-weight:700}
 .kbd{display:inline-block;background:var(--bg);border:2px solid var(--line);border-bottom-width:4px;border-radius:8px;padding:1px 9px;font-weight:900;font-family:inherit}
+
+/* Native app feel: safe areas, bottom tab bar, install UI */
+:root{--tabbar-h:64px}
+html{overscroll-behavior-y:none}
+body{-webkit-tap-highlight-color:transparent}
+button,.tab,.bottom-nav button,.pf button,.counter button,.choices button{
+  -webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;
+  touch-action:manipulation;transition:transform .08s ease,background-color .15s ease,border-color .15s ease}
+button:active{transform:scale(.97)}
+.topbar{padding-top:calc(10px + env(safe-area-inset-top));
+  padding-left:calc(14px + env(safe-area-inset-left));
+  padding-right:calc(14px + env(safe-area-inset-right))}
+.app{padding-left:calc(12px + env(safe-area-inset-left));
+  padding-right:calc(12px + env(safe-area-inset-right));
+  animation:viewIn .18s ease}
+@keyframes viewIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.app{animation:none}button:active{transform:none}}
+
+/* Bottom tab bar: mobile only, native-app style */
+.bottom-nav{display:none}
+@media(max-width:760px){
+  .tabs{display:none}
+  .bottom-nav{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;left:0;right:0;bottom:0;z-index:40;
+    background:#fffffff5;backdrop-filter:blur(10px);border-top:1px solid var(--line);
+    padding-bottom:env(safe-area-inset-bottom)}
+  .bottom-nav button{min-height:var(--tabbar-h);border:0;background:none;color:var(--muted);
+    font-size:12px;font-weight:800;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+  .bottom-nav button .ic{font-size:24px;line-height:1}
+  .bottom-nav button.active{color:var(--teal-dark)}
+  .bottom-nav button.active .ic{color:var(--teal)}
+  .app{padding-bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 90px)}
+  .submit-bar{bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom));margin-bottom:calc(-1 * (var(--tabbar-h) + env(safe-area-inset-bottom) + 90px))}
+  .toast{bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 16px)}
+}
+.more-sheet{position:fixed;left:0;right:0;bottom:0;z-index:45;background:#fff;border-top:2px solid var(--line);
+  border-radius:20px 20px 0 0;box-shadow:0 -12px 40px #0b254533;padding:14px 14px calc(14px + env(safe-area-inset-bottom));
+  animation:sheetUp .2s ease}
+@keyframes sheetUp{from{transform:translateY(40px);opacity:0}to{transform:none;opacity:1}}
+.more-sheet h3{margin:2px 4px 10px;color:var(--navy)}
+.more-sheet .more-item{display:flex;width:100%;min-height:60px;align-items:center;gap:12px;border:0;background:none;
+  font-size:18px;font-weight:800;color:var(--ink);border-bottom:1px solid var(--line);text-align:left}
+.more-sheet .more-item:last-child{border-bottom:0}
+.more-sheet .more-item .ic{font-size:24px;width:34px;text-align:center}
+.more-sheet .more-item.active{color:var(--teal-dark)}
+
+/* Install banner + iOS modal */
+.install-banner{position:fixed;left:12px;right:12px;z-index:44;display:flex;gap:12px;align-items:center;
+  background:var(--navy);color:#fff;border-radius:16px;padding:12px 14px;box-shadow:0 12px 36px #0b254555;
+  bottom:calc(16px + env(safe-area-inset-bottom));animation:sheetUp .25s ease}
+@media(max-width:760px){.install-banner{bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 12px)}}
+.install-banner[hidden]{display:none}
+.install-banner img{border-radius:10px}
+.install-text{flex:1;display:flex;flex-direction:column}
+.install-text span{font-size:13px;opacity:.85}
+.install-btn{min-height:52px;border:0;border-radius:12px;background:var(--teal);color:#fff;font-weight:900;padding:0 20px}
+.install-x{min-width:44px;min-height:44px;border:0;border-radius:12px;background:#ffffff22;color:#fff;font-weight:900}
+.modal-backdrop{position:fixed;inset:0;z-index:60;background:#0b254588;display:grid;place-items:end center;padding:12px}
+.modal-backdrop[hidden]{display:none}
+.modal{background:#fff;border-radius:20px;padding:20px;max-width:520px;width:100%;
+  padding-bottom:calc(20px + env(safe-area-inset-bottom));animation:sheetUp .2s ease}
+.modal h2{margin:0 0 10px;color:var(--navy)}
+.modal ol{margin:0 0 16px;padding-left:22px}
+.modal li{margin:10px 0}

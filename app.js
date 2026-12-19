@@ -689,7 +689,7 @@ async function submitInspection() {
   const sheet = DB.sheets.find(s => s.id === inspectState.sheetId);
   const a = inspectState.answers;
   const missing = sheet.fields.filter(f => f.required && !fieldDone(f, a[f.id]));
-  if (missing.length) { toast("Missing: " + missing.map(f => f.label).join(", ")); return false; }
+  if (missing.length) { buzz([60, 40, 60]); toast("Missing: " + missing.map(f => f.label).join(", ")); return false; }
   const defects = {};
   let failed = false;
   sheet.fields.forEach(f => {
@@ -717,6 +717,7 @@ async function submitInspection() {
   inspectState.lastResult = result;
   inspectState.lastQueued = queued;
   inspectState.startedAt = Date.now();
+  buzz(result === "pass" ? [25, 40, 25] : [70, 50, 70, 50, 70]);
   toast(queued ? "Queued offline: " + result.toUpperCase() : "Saved: " + result.toUpperCase());
   renderHeader(); render(); window.scrollTo(0, 0);
   return true;
@@ -998,12 +999,105 @@ function viewPricing() {
   </section>`;
 }
 
+
+/* ---------- Native app feel: haptics, install prompt, bottom tab bar ---------- */
+function buzz(pattern) {
+  try { if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
+}
+const PRIMARY_TABS = [
+  { view: "dashboard", label: "Dashboard", icon: "⌂" },
+  { view: "inspect", label: "Inspect", icon: "✓" },
+  { view: "sheets", label: "Sheets", icon: "☰" },
+  { view: "reports", label: "Reports", icon: "▥" }
+];
+const MORE_ICONS = { team: "👥", settings: "⚙", audit: "🕘", pricing: "★",
+  dashboard: "⌂", inspect: "✓", sheets: "☰", reports: "▥" };
+let moreOpen = false;
+function renderBottomNav() {
+  if (!inBrowser) return;
+  const nav = document.getElementById("bottomNav");
+  const sheet = document.getElementById("moreSheet");
+  if (!nav) return;
+  if (authView || (LIVE && !session)) { nav.innerHTML = ""; if (sheet) sheet.hidden = true; return; }
+  const views = allowedViews();
+  const primary = PRIMARY_TABS.filter(t => views.includes(t.view));
+  const more = views.filter(v => !primary.some(t => t.view === v));
+  const moreActive = more.includes(view);
+  nav.innerHTML = primary.map(t =>
+    `<button class="${view === t.view ? "active" : ""}" data-view="${t.view}" aria-label="${t.label}">
+       <span class="ic">${t.icon}</span>${t.label}</button>`).join("") +
+    `<button class="${moreActive ? "active" : ""}" data-act="more-toggle" aria-label="More">
+       <span class="ic">⋯</span>More</button>`;
+  if (sheet) {
+    sheet.hidden = !moreOpen;
+    if (moreOpen) {
+      sheet.innerHTML = "<h3>More</h3>" + more.map(v =>
+        `<button class="more-item ${view === v ? "active" : ""}" data-view="${v}">
+           <span class="ic">${MORE_ICONS[v] || "•"}</span>${VIEW_LABELS[v]}</button>`).join("") +
+        (isStandalone() ? "" :
+          `<button class="more-item" data-act="install-app"><span class="ic">⬇</span>Install App</button>`);
+    }
+  }
+}
+function isStandalone() {
+  return typeof window !== "undefined" &&
+    (window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true);
+}
+function isIOS() {
+  return typeof navigator !== "undefined" &&
+    (/iphone|ipad|ipod/i.test(navigator.userAgent) ||
+     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+}
+let deferredInstall = null;
+function maybeShowInstallBanner() {
+  if (!inBrowser || isStandalone()) return;
+  try { if (localStorage.getItem("qi-install-dismissed")) return; } catch (e) {}
+  const b = document.getElementById("installBanner");
+  if (b && (deferredInstall || isIOS())) b.hidden = false;
+}
+async function promptInstall() {
+  const b = document.getElementById("installBanner");
+  if (deferredInstall) {
+    deferredInstall.prompt();
+    const choice = await deferredInstall.userChoice.catch(() => null);
+    deferredInstall = null;
+    if (b) b.hidden = true;
+    if (choice && choice.outcome === "accepted") toast("Installing QInspect…");
+  } else if (isIOS()) {
+    const m = document.getElementById("iosInstallModal");
+    if (m) m.hidden = false;
+    if (b) b.hidden = true;
+  } else {
+    toast("Use your browser menu: Install app / Add to Home Screen");
+  }
+}
+if (inBrowser) {
+  window.addEventListener("beforeinstallprompt", e => {
+    e.preventDefault(); deferredInstall = e; maybeShowInstallBanner();
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstall = null;
+    const b = document.getElementById("installBanner");
+    if (b) b.hidden = true;
+    toast("QInspect installed");
+  });
+  if ("serviceWorker" in navigator &&
+      (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    });
+  }
+  const startView = new URLSearchParams(location.search).get("view");
+  if (startView && VIEW_LABELS[startView]) view = startView;
+}
+
 /* ---------- Render + events ---------- */
 function render() {
   if (!inBrowser) return;
   if (authView || (LIVE && !session)) {
     $tabs.innerHTML = "";
     $app.innerHTML = viewAuth();
+    renderBottomNav();
     return;
   }
   const views = allowedViews();
@@ -1019,17 +1113,25 @@ function render() {
     view === "settings" ? viewSettings() :
     view === "audit" ? viewAudit() : viewPricing();
   if (view === "inspect" && inspectState) startTimer();
+  renderBottomNav();
 }
 if (inBrowser) {
   if ($role) $role.addEventListener("change", onRoleSwitch);
   document.addEventListener("click", e => {
     const tab = e.target.closest("[data-view]");
-    if (tab) { view = tab.dataset.view; render(); window.scrollTo(0, 0); return; }
+    if (tab) { view = tab.dataset.view; moreOpen = false; buzz(10); render(); window.scrollTo(0, 0); return; }
     const b = e.target.closest("[data-act]");
     if (!b) return;
     const act = b.dataset.act;
     const sheet = designId ? DB.sheets.find(s => s.id === designId) : null;
-    if (act === "open-auth") { authView = true; authError = ""; render(); }
+    if (act === "more-toggle") { moreOpen = !moreOpen; buzz(10); renderBottomNav(); }
+    else if (act === "install-app") { moreOpen = false; renderBottomNav(); promptInstall(); }
+    else if (act === "install-dismiss") {
+      try { localStorage.setItem("qi-install-dismissed", "1"); } catch (err) {}
+      document.getElementById("installBanner").hidden = true;
+    }
+    else if (act === "install-close") { document.getElementById("iosInstallModal").hidden = true; }
+    else if (act === "open-auth") { authView = true; authError = ""; render(); }
     else if (act === "close-auth") { authView = false; render(); }
     else if (act === "auth-mode") { authMode = b.dataset.mode; authError = ""; render(); }
     else if (act === "auth-login") authLogin();
@@ -1050,12 +1152,12 @@ if (inBrowser) {
       render(); window.scrollTo(0, 0);
     } else if (act === "stop-inspect") { clearInterval(inspectState.timerId); inspectState = null; render(); }
     else if (act === "submit-next") submitInspection();
-    else if (act === "pf") { inspectState.answers[b.dataset.f] = b.dataset.v; render(); }
-    else if (act === "choice") { inspectState.answers[b.dataset.f] = b.dataset.v; render(); }
+    else if (act === "pf") { inspectState.answers[b.dataset.f] = b.dataset.v; buzz(b.dataset.v === "pass" ? 20 : [45, 40, 45]); render(); }
+    else if (act === "choice") { inspectState.answers[b.dataset.f] = b.dataset.v; buzz(15); render(); }
     else if (act === "count") {
       const f = b.dataset.f;
       inspectState.answers[f] = Math.max(0, (Number(inspectState.answers[f]) || 0) + Number(b.dataset.d));
-      render();
+      buzz(Number(b.dataset.d) > 0 ? 30 : 12); render();
     }
     else if (act === "new-sheet") {
       const s = { id: LIVE ? uuid() : uid(), name: "New check sheet", part: "", line: (DB.org.lines || [])[0] || "", station: "",
@@ -1274,6 +1376,7 @@ if (inBrowser) {
   /* ---------- Init ---------- */
   renderHeader();
   render();
+  maybeShowInstallBanner();
   (async () => {
     if (LIVE && session) {
       try {
