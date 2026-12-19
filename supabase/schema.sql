@@ -284,3 +284,7 @@ grant select, insert, update, delete on organizations, profiles, check_sheets,
 alter table public.profiles add column if not exists active boolean not null default true;
 drop policy if exists org_select_bootstrap_orphan on public.organizations;
 create policy org_select_bootstrap_orphan on public.organizations for select to authenticated using (not public.org_has_profiles(id));
+-- Live-test fix: orphan-org SELECT policy for ON CONFLICT bootstrap insert.
+alter table public.profiles add column if not exists active boolean not null default true;
+drop policy if exists org_select_bootstrap_orphan on public.organizations;
+create policy org_select_bootstrap_orphan on public.organizations for select to authenticated using (not public.org_has_profiles(id));
