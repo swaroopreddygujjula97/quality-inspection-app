@@ -241,7 +241,12 @@ async function loadLiveData() {
   const uidAuth = session.user.id;
   let profiles = await sbFetch(rest("profiles", "id=eq." + uidAuth + "&select=*"));
   let profile = profiles && profiles[0];
-  if (!profile) profile = await bootstrapOrg(); // first login after email confirmation
+  if (!profile) {
+    // Invite first: an invited user joins the inviting org with the invited
+    // role; only users with no pending invite bootstrap their own org.
+    profile = await acceptInviteIfAny();
+    if (!profile) profile = await bootstrapOrg();
+  }
   session.profile = profile; setSession(session);
   DB.role = profile.role;
   const orgs = await sbFetch(rest("organizations", "id=eq." + profile.org_id + "&select=*"));
@@ -271,6 +276,37 @@ async function loadLiveData() {
       event: r.event, detail: r.detail }));
   }
   save();
+}
+/* Invite acceptance: on first login with no profile, check for a pending
+   invite for this email BEFORE bootstrapping a new org. If found, insert
+   own profile into the inviting org with the invited role (RLS:
+   profiles_insert_invited requires the pending invite to match org+role),
+   then mark the invite accepted. Returns the profile, or null if no invite. */
+async function acceptInviteIfAny() {
+  const email = (session.user.email || "").trim().toLowerCase();
+  if (!email) return null;
+  const invites = await sbFetch(rest("invites",
+    "email=eq." + encodeURIComponent(email) +
+    "&status=eq.pending&select=*&order=created_at.asc&limit=1"));
+  const invite = invites && invites[0];
+  if (!invite) return null;
+  let pending = null;
+  try { pending = JSON.parse(localStorage.getItem(PENDING_KEY)); } catch (e) {}
+  const meta = (session.user && session.user.user_metadata) || {};
+  const name = (pending && pending.name) || meta.name || session.user.email;
+  await sbFetch(rest("profiles", "on_conflict=id"), { method: "POST",
+    prefer: "resolution=ignore-duplicates,return=minimal",
+    body: { id: session.user.id, org_id: invite.org_id, name,
+            email: session.user.email, role: invite.role } });
+  await sbFetch(rest("invites", "id=eq." + invite.id), { method: "PATCH",
+    prefer: "return=minimal", body: { status: "accepted" } });
+  const profiles = await sbFetch(
+    rest("profiles", "id=eq." + session.user.id + "&select=*"));
+  if (!profiles || !profiles[0]) {
+    throw new Error("Invite acceptance did not complete. Please try logging in again.");
+  }
+  try { localStorage.removeItem(PENDING_KEY); } catch (e) {}
+  return profiles[0];
 }
 /* First-user bootstrap: create the organization, then own profile as admin.
    Uses the pending signup details when email confirmation delayed the session.
@@ -415,7 +451,9 @@ function renderHeader() {
   qb.textContent = "Queued: " + DB.queue.length;
   const roleWrap = document.getElementById("roleWrap");
   if (LIVE) {
-    roleWrap.innerHTML = '<span class="role-pill">' + esc(DB.role) + "</span>";
+    // No session = no role chip (never show a stale Admin after logout).
+    roleWrap.innerHTML = session
+      ? '<span class="role-pill">' + esc(DB.role) + "</span>" : "";
   } else {
     if (!$role || !document.contains($role)) {
       roleWrap.innerHTML = '<label for="roleSelect">Role</label>' +
@@ -550,6 +588,8 @@ async function logout() {
     setSession(null);
     authView = true; authMode = "login";
   }
+  // Clear role/session UI state so no stale Admin chip or nav remains.
+  DB.role = "viewer";
   DB.demoUser = null; save();
   inspectState = null; designId = null;
   toast("Logged out");
@@ -930,8 +970,8 @@ function viewTeam() {
         <button class="btn primary narrow" data-act="invite">INVITE</button>
       </div>
       <p class="muted small">The invite is recorded here${LIVE ? " and in your organization" : ""}. ${LIVE
-        ? "Ask them to sign up with this email; an Admin then confirms their role."
-        : "In live mode the invitee signs up with this email and an Admin confirms their role."}</p>`
+        ? "Ask them to sign up with this email; on first login they automatically join this organization with the invited role."
+        : "In live mode the invitee signs up with this email and automatically joins with the invited role."}</p>`
       : `<p class="muted small">Only Admin can invite members or change roles.</p>`}
     ${invites ? `<h3>Invites</h3><div class="table-wrap"><table><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Sent</th></tr></thead><tbody>${invites}</tbody></table></div>` : ""}
     ${!LIVE && can("users") ? `<h3>Add demo user</h3><div class="row">
