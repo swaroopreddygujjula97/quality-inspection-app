@@ -5,7 +5,7 @@
    - Everything else (Supabase API etc.): network only, never cached,
      so live data and auth are never served stale.
    Bump CACHE_VERSION on every deploy that changes shell files. */
-const CACHE_VERSION = "qinspect-v1";
+const CACHE_VERSION = "qinspect-v2";
 const SHELL = [
   "./",
   "./index.html",

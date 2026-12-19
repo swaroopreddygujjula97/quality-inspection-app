@@ -273,20 +273,39 @@ async function loadLiveData() {
   save();
 }
 /* First-user bootstrap: create the organization, then own profile as admin.
-   Uses the pending signup details when email confirmation delayed the session. */
+   Uses the pending signup details when email confirmation delayed the session.
+   RLS trap avoided: org_read requires id = current_org_id(), which is null
+   before the profile exists, so inserts must NOT return=representation
+   (returning the row fails the select policy and rolls back the insert).
+   Generate the org UUID client-side, insert return=minimal, then fetch the
+   profile by id (profiles_read allows id = auth.uid()).
+   The org id is persisted in the pending record before inserting so a retry
+   after a partial failure reuses the same org instead of orphaning a new one;
+   ignore-duplicates makes both inserts idempotent. */
 async function bootstrapOrg() {
   let pending = null;
   try { pending = JSON.parse(localStorage.getItem(PENDING_KEY)); } catch (e) {}
   const meta = (session.user && session.user.user_metadata) || {};
   const orgName = (pending && pending.orgName) || meta.org_name || "My Plant";
   const name = (pending && pending.name) || meta.name || session.user.email;
-  const orgs = await sbFetch(rest("organizations"), { method: "POST",
-    prefer: "return=representation",
-    body: { name: orgName, plant: "", lines: ["Line 1"], shifts: ["1st", "2nd", "3rd"] } });
-  const org = orgs[0];
-  const profiles = await sbFetch(rest("profiles"), { method: "POST",
-    prefer: "return=representation",
-    body: { id: session.user.id, org_id: org.id, name, email: session.user.email, role: "admin" } });
+  const orgId = (pending && isUuid(pending.orgId)) ? pending.orgId : uuid();
+  try {
+    localStorage.setItem(PENDING_KEY, JSON.stringify(
+      { ...(pending || {}), orgName, name, orgId }));
+  } catch (e) {}
+  await sbFetch(rest("organizations", "on_conflict=id"), { method: "POST",
+    prefer: "resolution=ignore-duplicates,return=minimal",
+    body: { id: orgId, name: orgName, plant: "", lines: ["Line 1"],
+            shifts: ["1st", "2nd", "3rd"] } });
+  await sbFetch(rest("profiles", "on_conflict=id"), { method: "POST",
+    prefer: "resolution=ignore-duplicates,return=minimal",
+    body: { id: session.user.id, org_id: orgId, name,
+            email: session.user.email, role: "admin" } });
+  const profiles = await sbFetch(
+    rest("profiles", "id=eq." + session.user.id + "&select=*"));
+  if (!profiles || !profiles[0]) {
+    throw new Error("Profile setup did not complete. Please try logging in again.");
+  }
   try { localStorage.removeItem(PENDING_KEY); } catch (e) {}
   return profiles[0];
 }
