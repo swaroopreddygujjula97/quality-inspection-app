@@ -515,7 +515,12 @@ let authView = false;
 let authMode = "login";    // login | signup
 let authError = "";
 let authNotice = "";
-let reportFilter = { from: "", to: "", line: "", shift: "", result: "" };
+let authFieldErrors = {};
+let showPassword = false;
+let reportFilter = { from: "", to: "", line: "", shift: "", result: "", range: "all" };
+let inspectPick = { sheetId: null, shift: null, operator: null };
+let sheetSearch = "";
+const cap = r => r ? r[0].toUpperCase() + r.slice(1) : r;
 
 const inBrowser = typeof document !== "undefined";
 const $app = inBrowser ? document.getElementById("app") : null;
@@ -590,8 +595,8 @@ function todayInspections() {
 }
 function onboardingSteps() {
   return [
-    { label: "Create your organization", done: !!(DB.org.name && !DB.org.sample), go: "settings" },
-    { label: "Design your first check sheet", done: DB.sheets.some(s => !s.sample), go: "sheets" },
+    { label: "Set up your plant", done: !!(DB.org.name && !DB.org.sample), go: "settings" },
+    { label: "Create your first check sheet", done: DB.sheets.some(s => !s.sample), go: "sheets" },
     { label: "Invite your team", done: DB.invites.length > 0 || DB.users.filter(u => !u.sample).length > 1, go: "team" },
     { label: "Run your first inspection", done: DB.inspections.some(i => !i.sample), go: "inspect" }
   ];
@@ -606,17 +611,22 @@ function viewAuth() {
     </div>
     ${authMode === "signup" ? `
       <label class="f" for="authName">Your name</label>
-      <input type="text" id="authName" autocomplete="name" placeholder="Your name">
-      <label class="f" for="authOrg">Organization / plant name</label>
-      <input type="text" id="authOrg" placeholder="e.g. Acme Automotive — Plant 1">` : ""}
+      <input type="text" id="authName" autocomplete="name" placeholder="Your name" aria-invalid="${!!authFieldErrors.name}"><div class="field-error">${esc(authFieldErrors.name || "")}</div>
+      <label class="f" for="authOrg">Plant name</label>
+      <input type="text" id="authOrg" autocomplete="organization" placeholder="e.g. Acme Automotive — Plant 1" aria-invalid="${!!authFieldErrors.org}"><div class="field-error">${esc(authFieldErrors.org || "")}</div>` : ""}
     <label class="f" for="authEmail">Email</label>
-    <input type="email" id="authEmail" autocomplete="email" placeholder="you@company.com">
+    <input type="email" id="authEmail" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="you@company.com" aria-invalid="${!!authFieldErrors.email}" aria-describedby="err-email">
+    <div class="field-error" id="err-email">${esc(authFieldErrors.email || "")}</div>
     <label class="f" for="authPassword">Password</label>
-    <input type="password" id="authPassword" autocomplete="${authMode === "signup" ? "new-password" : "current-password"}" placeholder="Password">
-    <div style="height:14px"></div>
-    <button class="btn primary" style="width:100%;min-height:72px;font-size:20px"
+    <div class="password-wrap">
+      <input type="${showPassword ? "text" : "password"}" id="authPassword" autocomplete="${authMode === "signup" ? "new-password" : "current-password"}" placeholder="Password" aria-invalid="${!!authFieldErrors.password}" aria-describedby="err-password">
+      <button type="button" class="password-toggle" data-act="toggle-password" aria-label="${showPassword ? "Hide password" : "Show password"}">${showPassword ? "Hide" : "Show"}</button>
+    </div>
+    <div class="${authFieldErrors.password ? "field-error" : "field-hint"}" id="err-password">${esc(authFieldErrors.password || (authMode === "signup" ? "At least 6 characters." : ""))}</div>
+    ${authMode === "login" ? `<button type="button" class="link-btn" data-act="forgot-password">Forgot password?</button>` : ""}
+    <button class="btn primary btn-block btn-xl auth-submit"
       data-act="${authMode === "signup" ? "auth-signup" : "auth-login"}">
-      ${authMode === "signup" ? "CREATE ACCOUNT + ORGANIZATION" : "LOG IN"}</button>
+      ${authMode === "signup" ? "Create account" : "Log in"}</button>
     <p class="muted small">${authMode === "signup"
       ? "The first user becomes the organization Admin. Invite inspectors and supervisors afterwards from Team."
       : "Your role comes from your organization profile."}</p>`
@@ -626,11 +636,9 @@ function viewAuth() {
     <label class="f" for="demoName">Name</label>
     <input type="text" id="demoName" placeholder="Your name">
     <label class="f" for="demoEmail">Email (optional)</label>
-    <input type="email" id="demoEmail" placeholder="you@company.com">
-    <div style="height:14px"></div>
-    <button class="btn primary" style="width:100%;min-height:72px;font-size:20px" data-act="demo-login">CONTINUE IN DEMO</button>
-    <div style="height:10px"></div>
-    <button class="btn" style="width:100%" data-act="close-auth">Skip — just use the demo</button>`;
+    <input type="email" id="demoEmail" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="you@company.com">
+    <button class="btn primary btn-block btn-xl auth-submit" data-act="demo-login">Continue in demo</button>
+    <button class="btn btn-block auth-skip" data-act="close-auth">Skip — just use the demo</button>`;
   return `<div class="auth-wrap">
   <div class="auth-hero">
     <div class="mark">QI</div>
@@ -639,20 +647,27 @@ function viewAuth() {
     <div class="auth-chips"><span>Glove-friendly</span><span>Works offline</span><span>FPY + Pareto</span></div>
   </div>
   <section class="card">
-    <h2>${LIVE ? "Welcome back" : "Demo log in"}</h2>
-    <p class="muted">${LIVE ? "Log in to your plant workspace." : "Fast check sheets for high-volume plants."}</p>
+    <h2>${!LIVE ? "Demo log in" : authMode === "signup" ? "Create your plant account" : "Welcome back"}</h2>
+    <p class="muted">${!LIVE ? "Try everything on this device. No account needed."
+      : authMode === "signup" ? "One account for your plant. You will be the Admin."
+      : "Log in to your plant workspace."}</p>
     ${authError ? `<div class="error-box">${esc(authError)}</div>` : ""}
     ${authNotice ? `<div class="ok-box">${esc(authNotice)}</div>` : ""}
     ${liveFields}
-  </section></div>`;
+  </section>
+  <p class="auth-footer">Need help? Ask your plant Admin to invite you, or contact support. Your data stays in your plant workspace.</p></div>`;
 }
 async function authSignup() {
   const email = document.getElementById("authEmail").value.trim();
   const password = document.getElementById("authPassword").value;
   const name = document.getElementById("authName").value.trim();
   const orgName = document.getElementById("authOrg").value.trim();
-  authError = ""; authNotice = "";
-  if (!email || !password || !orgName) { authError = "Email, password, and organization name are required."; render(); return; }
+  authError = ""; authNotice = ""; authFieldErrors = {};
+  if (!name) authFieldErrors.name = "Enter your name.";
+  if (!orgName) authFieldErrors.org = "Enter your plant name.";
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) authFieldErrors.email = "Enter a valid email.";
+  if (!password || password.length < 6) authFieldErrors.password = "Use at least 6 characters.";
+  if (Object.keys(authFieldErrors).length) { render(); return; }
   try {
     const data = await sbFetch("/auth/v1/signup", { method: "POST",
       body: { email, password, data: { name, org_name: orgName } } });
@@ -673,8 +688,10 @@ async function authSignup() {
 async function authLogin() {
   const email = document.getElementById("authEmail").value.trim();
   const password = document.getElementById("authPassword").value;
-  authError = ""; authNotice = "";
-  if (!email || !password) { authError = "Enter email and password."; render(); return; }
+  authError = ""; authNotice = ""; authFieldErrors = {};
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) authFieldErrors.email = "Enter a valid email.";
+  if (!password) authFieldErrors.password = "Enter your password.";
+  if (Object.keys(authFieldErrors).length) { render(); return; }
   try {
     const data = await sbFetch("/auth/v1/token?grant_type=password",
       { method: "POST", body: { email, password } });
@@ -689,6 +706,20 @@ async function authLogin() {
       " Check your connection and Supabase setup; your local demo data is untouched.";
   }
   renderHeader(); render();
+}
+async function forgotPassword() {
+  const emailEl = document.getElementById("authEmail");
+  const email = emailEl ? emailEl.value.trim() : "";
+  authError = ""; authNotice = ""; authFieldErrors = {};
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+    authFieldErrors.email = "Enter your email above, then tap Forgot password.";
+    render(); return;
+  }
+  try {
+    await sbFetch("/auth/v1/recover", { method: "POST", body: { email } });
+    authNotice = "If an account exists for " + email + ", a password reset email is on its way. Check your inbox.";
+  } catch (e) { authError = "Could not send reset email: " + e.message; }
+  render();
 }
 async function logout() {
   if (LIVE && session) {
@@ -724,25 +755,35 @@ function viewDashboard() {
      <td>${esc(i.part)} · ${esc(i.line)}</td><td>${esc(i.operator)}</td>
      <td><span class="pill ${i.result}">${i.result.toUpperCase()}</span>${i.queued ? ' <span class="pill queued">QUEUED</span>' : ""}</td></tr>`).join("");
   const steps = onboardingSteps();
-  const onboarding = DB.role === "admin" ? `
+  const doneSteps = steps.filter(x => x.done).length;
+  const nextStep = steps.findIndex(x => !x.done);
+  const onboarding = DB.role === "admin" && doneSteps < steps.length ? `
   <section class="card"><h2>Get started${DB.org.name ? " — " + esc(DB.org.name) : ""}</h2>
-    <p class="muted small">${steps.filter(x => x.done).length} of ${steps.length} done</p>
-    <ul class="checklist">${steps.map(x => `
-      <li class="${x.done ? "done" : ""}"><span class="box">${x.done ? "✓" : ""}</span>
+    <p class="muted small">${doneSteps} of ${steps.length} done. Do the next step:</p>
+    <div class="progress" aria-hidden="true"><div style="width:${Math.round(doneSteps / steps.length * 100)}%"></div></div>
+    <ul class="checklist">${steps.map((x, i) => `
+      <li class="${x.done ? "done" : ""}"><span class="box">${x.done ? "✓" : i + 1}</span>
       <span class="what">${esc(x.label)}</span>
-      ${x.done ? "" : `<button class="btn small-btn go" data-view="${x.go}">Go →</button>`}</li>`).join("")}
+      ${i === nextStep ? `<button class="btn small-btn primary go" data-view="${x.go}">Start →</button>` : ""}</li>`).join("")}
     </ul></section>` : "";
+  const primaryCta = can("inspect") && publishedSheets().length
+    ? `<button class="btn primary btn-block btn-xl dash-cta" data-view="inspect">▶ Start inspection</button>`
+    : can("design")
+    ? `<button class="btn primary btn-block btn-xl dash-cta" data-view="sheets">+ Create a check sheet</button>`
+    : can("reports")
+    ? `<button class="btn primary btn-block btn-xl dash-cta" data-view="reports">View reports</button>` : "";
   return `
   ${DB.queue.length ? `<div class="notice">⏳ ${DB.queue.length} inspection${DB.queue.length > 1 ? "s" : ""} queued offline — they sync automatically when connection returns.
     <button class="btn small-btn" data-act="sync-now">Sync now</button></div>` : ""}
   ${onboarding}
+  ${primaryCta}
   <div class="grid cols4">
-    <div class="kpi ${s.fpy >= 95 ? "good" : s.fpy >= 85 ? "" : "bad"}"><div class="v">${s.fpy}%</div><div class="l">First pass yield (today)</div></div>
+    <div class="kpi ${!s.total ? "" : s.fpy >= 95 ? "good" : s.fpy >= 85 ? "" : "bad"}"><div class="v">${s.total ? s.fpy + "%" : "—"}</div><div class="l">First pass yield (today)</div></div>
     <div class="kpi"><div class="v">${s.total}</div><div class="l">Inspected today</div></div>
     <div class="kpi good"><div class="v">${s.passed}</div><div class="l">Passed</div></div>
     <div class="kpi bad"><div class="v">${s.failed}</div><div class="l">Failed</div></div>
   </div>
-  <div class="grid cols2" style="margin-top:14px">
+  <div class="grid cols2 dash-grid">
     <section class="card"><h2>Top defects today</h2>
       ${s.top.length ? s.top.slice(0, 6).map(([k, n]) =>
         `<div class="bar-row"><span><strong>${esc(k)}</strong></span><span>${n}</span>
@@ -751,12 +792,12 @@ function viewDashboard() {
     </section>
     <section class="card"><h2>Hourly tally</h2>
       ${hourRows ? `<div class="table-wrap"><table><thead><tr><th>Hour</th><th>Inspected</th><th>Pass</th><th>Fail</th><th>FPY</th></tr></thead><tbody>${hourRows}</tbody></table></div>`
-        : `<div class="empty">No inspections yet today.</div>`}
+        : `<div class="empty plain">No inspections yet today.</div>`}
     </section>
   </div>
   <section class="card"><h2>Recent submissions</h2>
-    ${recent ? `<div class="table-wrap"><table><thead><tr><th>Time</th><th>Part · Line</th><th>Operator</th><th>Result</th></tr></thead><tbody>${recent}</tbody></table></div>`
-      : `<div class="empty">Nothing submitted yet.</div>`}
+    ${recent ? `<div class="table-wrap"><table class="recent-table"><thead><tr><th>Time</th><th>Part · Line</th><th>Operator</th><th>Result</th></tr></thead><tbody>${recent}</tbody></table></div>`
+      : `<div class="empty plain">Nothing submitted yet.</div>`}
   </section>`;
 }
 
@@ -765,23 +806,39 @@ function publishedSheets() { return DB.sheets.filter(s => s.status === "publishe
 function viewInspect() {
   const sheets = publishedSheets();
   if (!inspectState) {
-    if (!sheets.length) return `<section class="card"><h2>Inspect</h2><div class="empty">No published check sheets. ${can("design") ? "Publish one in Check Sheets." : "Ask a supervisor to publish one."}</div></section>`;
+    if (!sheets.length) return `<section class="card"><h2>Inspect</h2>
+      <div class="empty plain">No published check sheets yet.${can("design") ? " Create and publish one first." : " Ask a supervisor to publish one."}</div>
+      ${can("design") ? `<button class="btn primary btn-block btn-xl" data-view="sheets">+ Create a check sheet</button>` : ""}</section>`;
     const ops = DB.users.filter(u => u.role === "inspector" || u.role === "supervisor" || u.role === "admin");
     const shifts = DB.org.shifts && DB.org.shifts.length ? DB.org.shifts : ["1st", "2nd", "3rd"];
-    return `<section class="card"><h2>Start inspection</h2>
-      <p class="muted">Pick the sheet, tap Start. Everything after this is big buttons.
-      Keyboard: <span class="kbd">P</span> pass · <span class="kbd">F</span> fail · <span class="kbd">Enter</span> submit &amp; next.</p>
+    if (!sheets.some(x => x.id === inspectPick.sheetId)) inspectPick.sheetId = sheets[0].id;
+    if (!shifts.includes(inspectPick.shift)) {
+      const h = new Date().getHours();
+      inspectPick.shift = shifts.find(x => /1/.test(x) && h >= 6 && h < 14)
+        || shifts.find(x => /2/.test(x) && h >= 14 && h < 22)
+        || shifts.find(x => /3/.test(x)) || shifts[0];
+    }
+    const me = actorName();
+    if (!ops.some(u => u.name === inspectPick.operator))
+      inspectPick.operator = (ops.find(u => u.name === me) || ops[0] || { name: "Operator" }).name;
+    return `<section class="card inspect-start"><h2>Start inspection</h2>
+      <p class="muted">Tap a sheet, check shift and operator, then Start.</p>
       ${DB.queue.length ? `<div class="notice">⏳ ${DB.queue.length} queued offline — auto-sync on reconnect.</div>` : ""}
-      <label class="f" for="inSheet">Check sheet</label>
-      <select id="inSheet">${sheets.map(s => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.part)} · ${esc(s.line)}</option>`).join("")}</select>
-      <div class="row">
-        <div><label class="f" for="inShift">Shift</label>
-          <select id="inShift">${shifts.map(x => `<option>${esc(x)}</option>`).join("")}</select></div>
-        <div><label class="f" for="inOperator">Operator</label>
-          <select id="inOperator">${ops.map(u => `<option>${esc(u.name)}</option>`).join("") || "<option>Operator</option>"}</select></div>
-      </div>
-      <div style="height:14px"></div>
-      <button class="btn primary" style="width:100%;min-height:84px;font-size:24px" data-act="start-inspect">START INSPECTION</button>
+      <div class="f-label">1 · Check sheet</div>
+      <div class="pick-list">${sheets.map(sh => `
+        <button class="pick-card ${inspectPick.sheetId === sh.id ? "sel" : ""}" data-act="pick-sheet" data-id="${esc(sh.id)}" aria-pressed="${inspectPick.sheetId === sh.id}">
+          <span class="pick-main"><span class="pick-title">${esc(sh.name)}</span>
+          <span class="pick-sub">${[sh.part, sh.line, sh.station].filter(Boolean).map(esc).join(" · ")} · ${sh.fields.length} checks</span></span>
+          <span class="pick-check" aria-hidden="true">${inspectPick.sheetId === sh.id ? "✓" : ""}</span>
+        </button>`).join("")}</div>
+      <div class="f-label">2 · Shift</div>
+      <div class="chip-row">${shifts.map(x =>
+        `<button class="chip ${inspectPick.shift === x ? "sel" : ""}" data-act="pick-shift" data-v="${esc(x)}" aria-pressed="${inspectPick.shift === x}">${esc(x)}</button>`).join("")}</div>
+      <div class="f-label">3 · Operator</div>
+      <div class="chip-row">${(ops.length ? ops : [{ name: "Operator" }]).map(u =>
+        `<button class="chip ${inspectPick.operator === u.name ? "sel" : ""}" data-act="pick-operator" data-v="${esc(u.name)}" aria-pressed="${inspectPick.operator === u.name}">${esc(u.name)}</button>`).join("")}</div>
+      <button class="btn primary btn-block btn-xl start-btn" data-act="start-inspect">▶ Start inspection</button>
+      <p class="muted small keyboard-hint">Keyboard: <span class="kbd">P</span> pass · <span class="kbd">F</span> fail · <span class="kbd">Enter</span> submit &amp; next.</p>
     </section>`;
   }
   const sheet = DB.sheets.find(s => s.id === inspectState.sheetId);
@@ -802,15 +859,15 @@ function viewInspect() {
       body = `<div class="counter">
         <button data-act="count" data-f="${f.id}" data-d="-1" aria-label="Minus one">−</button>
         <div class="count">${Number(v) || 0}</div>
-        <button class="plus" data-act="count" data-f="${f.id}" data-d="1" aria-label="Plus one defect">+</button>
-        <span class="muted">defects</span></div>`;
+        <button class="plus" data-act="count" data-f="${f.id}" data-d="1" aria-label="Plus one defect">+</button></div>
+        <div class="muted small counter-label">defects found</div>`;
     } else if (f.type === "numeric") {
       const ok = fieldDone(f, v) && !fieldFailed(f, v);
       const ng = fieldFailed(f, v);
       body = `<div class="numwrap">
         <input type="number" inputmode="decimal" step="any" placeholder="Enter value" value="${v == null ? "" : esc(v)}"
           data-num="${f.id}" aria-label="${esc(f.label)}">
-        <div class="spec ${ok ? "ok" : ng ? "ng" : ""}">${f.lsl != null ? f.lsl : "—"} to ${f.usl != null ? f.usl : "—"}<br>${ok ? "IN SPEC" : ng ? "OUT OF SPEC" : "spec"}</div></div>`;
+        <div class="spec ${ok ? "ok" : ng ? "ng" : ""}">${f.lsl != null ? f.lsl : "—"} to ${f.usl != null ? f.usl : "—"}${f.unit ? " " + esc(f.unit) : ""}<br>${ok ? "IN SPEC ✓" : ng ? "OUT OF SPEC ✕" : "spec"}</div></div>`;
     } else if (f.type === "dropdown") {
       body = `<div class="choices">${(f.options || []).map(o =>
         `<button class="${v === o ? "sel" : ""}" data-act="choice" data-f="${f.id}" data-v="${esc(o)}">${esc(o)}</button>`).join("")}</div>`;
@@ -819,26 +876,28 @@ function viewInspect() {
     } else {
       body = `<input type="text" placeholder="Type note" value="${esc(v || "")}" data-text="${f.id}" aria-label="${esc(f.label)}">`;
     }
-    return `<div class="field ${cls}"><div class="flabel">${esc(f.label)}${f.required ? ' <span class="req">*</span>' : ""}</div>
+    return `<div class="field ${cls}" id="inspect-field-${f.id}"><div class="flabel">${esc(f.label)}${f.required ? ' <span class="req">*</span>' : ""}</div>
       ${f.help ? `<div class="fhelp">${esc(f.help)}</div>` : ""}${body}</div>`;
   }).join("");
   return `
   ${inspectState.lastResult ? `<div class="result-banner ${inspectState.lastResult}">Last part: ${inspectState.lastResult.toUpperCase()}${inspectState.lastQueued ? " (queued offline)" : ""} — next part ready</div>` : ""}
   <section class="card">
     <div class="inspect-head">
-      <div><h2 style="margin:0">${esc(sheet.name)}</h2>
+      <div class="inspect-title"><h2>${esc(sheet.name)}</h2>
       <div class="muted">${esc(sheet.part)} · ${esc(sheet.line)} · ${esc(sheet.station || "")} · Shift ${esc(inspectState.shift)} · ${esc(inspectState.operator)}</div>
       <div class="muted small">Keys: <span class="kbd">P</span> pass next · <span class="kbd">F</span> fail next · <span class="kbd">Enter</span> submit${DB.queue.length ? " · ⏳ " + DB.queue.length + " queued" : ""}</div></div>
-      <div class="timer" id="timer">00:00</div>
+      <div class="timer" id="timer" aria-label="Elapsed time">${String(Math.floor((Date.now() - inspectState.startedAt) / 60000)).padStart(2, "0")}:${String(Math.floor((Date.now() - inspectState.startedAt) / 1000) % 60).padStart(2, "0")}</div>
     </div>
-    <div class="progress"><div style="width:${pct}%"></div></div>
+    <div class="progress" role="progressbar" aria-valuenow="${doneReq}" aria-valuemin="0" aria-valuemax="${req.length}" aria-label="Required checks done"><div style="width:${pct}%"></div></div>
     <div class="muted small">${doneReq} of ${req.length} required checks done</div>
   </section>
   ${fieldsHtml}
   <div class="submit-bar">
-    <div class="btn-row">
-      <button class="btn" data-act="stop-inspect">Stop</button>
-      <button class="btn primary" style="flex:2 1 220px;min-height:84px;font-size:22px" data-act="submit-next">SUBMIT &amp; NEXT PART →</button>
+    <div class="submit-row">
+      <button class="btn ghost-btn" data-act="stop-inspect">Stop</button>
+      <button class="btn primary submit-btn" data-act="submit-next">${doneReq < req.length
+        ? (req.length - doneReq) + " check" + (req.length - doneReq === 1 ? "" : "s") + " left ↓"
+        : "Submit &amp; next part →"}</button>
     </div>
   </div>`;
 }
@@ -856,7 +915,11 @@ async function submitInspection() {
   const sheet = DB.sheets.find(s => s.id === inspectState.sheetId);
   const a = inspectState.answers;
   const missing = sheet.fields.filter(f => f.required && !fieldDone(f, a[f.id]));
-  if (missing.length) { buzz([60, 40, 60]); toast("Missing: " + missing.map(f => f.label).join(", ")); return false; }
+  if (missing.length) { buzz([60, 40, 60]);
+    toast("Still needed: " + missing[0].label + (missing.length > 1 ? " (+" + (missing.length - 1) + " more)" : ""));
+    const el = document.getElementById("inspect-field-" + missing[0].id);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    return false; }
   const defects = {};
   let failed = false;
   sheet.fields.forEach(f => {
@@ -964,22 +1027,33 @@ function refreshDesignerChrome(sheet) {
 
 function viewSheets() {
   if (designId) return viewDesigner();
-  const items = DB.sheets.map(s => `
+  const q = sheetSearch.trim().toLowerCase();
+  const sorted = [...DB.sheets].sort((a, b) =>
+    (a.status === b.status ? 0 : a.status === "published" ? -1 : 1) ||
+    String(a.name).localeCompare(String(b.name)));
+  const shown = q ? sorted.filter(sh =>
+    [sh.name, sh.part, sh.line, sh.station].join(" ").toLowerCase().includes(q)) : sorted;
+  const items = shown.map(sh => `
     <div class="sheet-item">
-      <div><div class="t">${esc(s.name)}</div>
-      <div class="muted small">${esc(s.part)} · ${esc(s.line)} · ${esc(s.station || "")} · ${s.fields.length} checks · v${s.version || 1}</div></div>
-      <span class="pill ${s.status === "published" ? "pub" : "draft"}">${esc(s.status)}</span>
-      <div class="btn-row" style="flex:1 1 100%">
-        <button class="btn small-btn primary" data-act="design" data-id="${esc(s.id)}">Design / Edit</button>
-        <button class="btn small-btn" data-act="toggle-pub" data-id="${esc(s.id)}">${s.status === "published" ? "Unpublish" : "Publish"}</button>
-        <button class="btn small-btn" data-act="dup-sheet" data-id="${esc(s.id)}">Duplicate</button>
-        <button class="btn small-btn danger" data-act="del-sheet" data-id="${esc(s.id)}">Delete</button>
+      <div class="sheet-main"><div class="t">${esc(sh.name)}</div>
+      <div class="muted small">${[sh.part, sh.line, sh.station].filter(x => String(x || "").trim()).map(esc).join(" · ")}${sh.part || sh.line || sh.station ? " · " : ""}${sh.fields.length} checks · v${sh.version || 1}</div></div>
+      <span class="pill ${sh.status === "published" ? "pub" : "draft"}">${sh.status === "published" ? "Published" : "Draft"}</span>
+      <div class="sheet-actions">
+        <button class="btn small-btn primary" data-act="design" data-id="${esc(sh.id)}">Edit checks</button>
+        <button class="btn small-btn" data-act="toggle-pub" data-id="${esc(sh.id)}">${sh.status === "published" ? "Unpublish" : "Publish"}</button>
+        <button class="btn small-btn text-btn" data-act="dup-sheet" data-id="${esc(sh.id)}">Duplicate</button>
+        <button class="btn small-btn text-btn danger-text" data-act="del-sheet" data-id="${esc(sh.id)}">Delete</button>
       </div>
     </div>`).join("");
   return `<section class="card"><h2>Check sheets</h2>
     <p class="muted">Design once, inspectors tap. Published sheets appear in Inspect.</p>
-    <button class="btn primary" style="width:100%" data-act="new-sheet">+ NEW CHECK SHEET</button>
-    <div style="height:14px"></div>${items || `<div class="empty">No check sheets yet.</div>`}
+    <button class="btn primary btn-block btn-xl" data-act="new-sheet">+ New check sheet</button>
+    ${DB.sheets.length > 3 ? `<label class="sr-only" for="sheetSearch">Search check sheets</label>
+      <input type="text" id="sheetSearch" class="sheet-search" placeholder="Search by name, part, line…"
+        value="${esc(sheetSearch)}" autocomplete="off">` : ""}
+    <div class="sheet-list">${items || (DB.sheets.length
+      ? `<div class="empty plain">No sheets match “${esc(sheetSearch)}”.</div>`
+      : `<div class="empty plain">No check sheets yet. Tap New check sheet and pick a template.</div>`)}</div>
   </section>`;
 }
 function viewDesigner() {
@@ -1109,7 +1183,7 @@ function viewDesigner() {
       <h2>Start with a template</h2>
       <p class="muted">Tap one and the checks load ready to edit. Or start from scratch below.</p>
       ${templateCards}
-      <button class="btn" style="width:100%;margin-top:12px" data-act="start-scratch">Start from scratch</button>
+      <button class="btn btn-block start-scratch-btn" data-act="start-scratch">Start from scratch</button>
     </section>` : `<section class="card check-list-card">
       <div class="check-list-head"><h2>Checks (${s.fields.length})</h2>
         <button class="btn small-btn" data-act="toggle-templates" aria-expanded="${designTemplates}">Add from template</button></div>
@@ -1118,7 +1192,7 @@ function viewDesigner() {
     </section>`}
 
     <section class="card quick-add-card">
-      <label class="f" for="quickCheck" style="margin-top:0">Add check</label>
+      <label class="f quick-label" for="quickCheck">Add check</label>
       <div class="quick-add">
         <input id="quickCheck" type="text" placeholder="Type your next check..."
           autocomplete="off" enterkeyhint="done">
@@ -1149,7 +1223,7 @@ function viewDesigner() {
           <div class="muted small">${esc(s.name)} · ${esc(metaSummary)}</div></div>
           <button class="icon-btn" data-act="toggle-preview" aria-label="Close preview">✕</button></div>
         ${previewFields || `<div class="empty">Add a check to preview.</div>`}
-        <button class="btn primary" style="width:100%" data-act="toggle-preview">Done</button>
+        <button class="btn primary btn-block" data-act="toggle-preview">Done</button>
       </div></div>` : ""}
 
     ${designConfirm ? `<div class="design-modal" role="dialog" aria-modal="true" aria-label="Publish check sheet">
@@ -1183,13 +1257,13 @@ function filteredInspections() {
   });
 }
 function breakdownHtml(title, groups) {
-  if (!groups.length) return `<section class="card"><h2>${esc(title)}</h2><div class="empty">No data.</div></section>`;
+  if (!groups.length) return `<section class="card"><h2>${esc(title)}</h2><div class="empty plain">No data yet.</div></section>`;
   const rows = groups.map(g => `<tr><td><strong>${esc(g.key)}</strong></td><td>${g.total}</td>
     <td>${g.passed}</td><td>${g.failed}</td><td>${g.fpy}%</td></tr>`).join("");
   const bars = groups.map(g => `<div class="bar-row"><span>${esc(g.key)}</span><span>${g.fpy}% FPY</span>
     <div class="bar teal"><div style="width:${g.fpy}%"></div></div></div>`).join("");
   return `<section class="card"><h2>${esc(title)}</h2>${bars}
-    <div class="table-wrap"><table><thead><tr><th></th><th>Inspected</th><th>Pass</th><th>Fail</th><th>FPY</th></tr></thead>
+    <div class="table-wrap breakdown-table"><table><thead><tr><th></th><th>Inspected</th><th>Pass</th><th>Fail</th><th>FPY</th></tr></thead>
     <tbody>${rows}</tbody></table></div></section>`;
 }
 function viewReports() {
@@ -1206,8 +1280,10 @@ function viewReports() {
     <td>${esc(i.operator)}</td>
     <td>${esc(Object.entries(i.defects || {}).map(([k, n]) => k + " ×" + n).join(", ") || "—")}</td>
     <td><span class="pill ${i.result}">${i.result.toUpperCase()}</span>${i.queued ? ' <span class="pill queued">QUEUED</span>' : ""}</td></tr>`).join("");
+  const rangeBtn = (key, label) => `<button class="chip ${reportFilter.range === key ? "sel" : ""}" data-act="report-range" data-range="${key}" aria-pressed="${reportFilter.range === key}">${label}</button>`;
   return `<section class="card"><h2>Reports</h2>
-    <div class="row">
+    <div class="chip-row range-row">${rangeBtn("today", "Today")}${rangeBtn("7d", "Last 7 days")}${rangeBtn("30d", "Last 30 days")}${rangeBtn("all", "All time")}</div>
+    <div class="filter-grid">
       <div><label class="f">From</label><input type="date" data-filter="from" value="${esc(reportFilter.from)}"></div>
       <div><label class="f">To</label><input type="date" data-filter="to" value="${esc(reportFilter.to)}"></div>
       <div><label class="f">Line</label><select data-filter="line"><option value="">All lines</option>
@@ -1218,9 +1294,14 @@ function viewReports() {
         <option value="pass" ${reportFilter.result === "pass" ? "selected" : ""}>Pass</option>
         <option value="fail" ${reportFilter.result === "fail" ? "selected" : ""}>Fail</option></select></div>
     </div>
-    <p><strong>${s.total}</strong> inspections · <strong>${s.fpy}%</strong> FPY · ${s.passed} pass · ${s.failed} fail</p>
+    <div class="summary-strip">
+      <div><strong>${s.total}</strong><span>Inspected</span></div>
+      <div><strong>${s.total ? s.fpy + "%" : "—"}</strong><span>First pass yield</span></div>
+      <div><strong class="good-text">${s.passed}</strong><span>Passed</span></div>
+      <div><strong class="bad-text">${s.failed}</strong><span>Failed</span></div>
+    </div>
     <div class="btn-row">
-      <button class="btn navy" data-act="csv">⬇ EXPORT CSV (filtered)</button>
+      <button class="btn primary" data-act="csv">⬇ Export CSV</button>
       <button class="btn" data-act="clear-filters">Clear filters</button>
     </div>
   </section>
@@ -1228,13 +1309,13 @@ function viewReports() {
     <section class="card"><h2>FPY trend by day</h2>
       ${trend.length ? trend.map(g => `<div class="bar-row"><span><strong>${esc(g.key)}</strong> <span class="muted small">(${g.total} inspected)</span></span><span>${g.fpy}%</span>
         <div class="bar ${g.fpy >= 95 ? "green" : "teal"}"><div style="width:${g.fpy}%"></div></div></div>`).join("")
-        : `<div class="empty">No inspections in range.</div>`}
+        : `<div class="empty plain">No inspections in this range.</div>`}
     </section>
     <section class="card"><h2>Defect Pareto</h2>
       ${par.length ? par.slice(0, 10).map(p => `<div class="bar-row"><span><strong>${esc(p.label)}</strong>
         <span class="muted small">${p.pct}% · cum ${p.cumulative}%</span></span><span>${p.count}</span>
         <div class="bar"><div style="width:${Math.round(p.count / maxPar * 100)}%"></div></div></div>`).join("")
-        : `<div class="empty">No defects in range.</div>`}
+        : `<div class="empty plain">No defects in this range. Good.</div>`}
     </section>
   </div>
   <div class="grid cols2">
@@ -1242,8 +1323,8 @@ function viewReports() {
     ${breakdownHtml("Per shift", groupStats(list, i => "Shift " + i.shift).sort((a, b) => a.key.localeCompare(b.key)))}
   </div>
   <section class="card"><h2>Inspections</h2>
-    ${rows ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Sheet</th><th>Operator</th><th>Defects</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table></div>`
-      : `<div class="empty">No inspections match.</div>`}
+    ${rows ? `<div class="table-wrap"><table class="inspections-table"><thead><tr><th>When</th><th>Sheet</th><th>Operator</th><th>Defects</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<div class="empty plain">No inspections match these filters.</div>`}
   </section>`;
 }
 function exportCsv() {
@@ -1261,43 +1342,42 @@ function exportCsv() {
 
 /* ---------- Team ---------- */
 function viewTeam() {
-  const matrix = ROLES.map(r => `<tr><td><strong>${r}</strong></td>
+  const matrix = ROLES.map(r => `<tr><td><strong>${cap(r)}</strong></td>
     <td>${PERMS[r].design ? "✓" : "—"}</td><td>${PERMS[r].inspect ? "✓" : "—"}</td>
     <td>${PERMS[r].reports ? "✓" : "—"}</td><td>${PERMS[r].users ? "✓" : "—"}</td></tr>`).join("");
   const users = DB.users.map(u => `<tr>
     <td><strong>${esc(u.name)}</strong>${u.email ? `<div class="muted small">${esc(u.email)}</div>` : ""}</td>
     <td>${can("users")
       ? `<select class="role-select" data-user-role="${esc(u.id)}" aria-label="Role for ${esc(u.name)}">
-           ${ROLES.map(r => `<option value="${r}" ${u.role === r ? "selected" : ""}>${r}</option>`).join("")}</select>`
+           ${ROLES.map(r => `<option value="${r}" ${u.role === r ? "selected" : ""}>${cap(r)}</option>`).join("")}</select>`
       : esc(u.role)}</td>
     <td>${can("users") ? `<button class="btn small-btn danger" data-act="del-user" data-id="${esc(u.id)}">Remove</button>` : ""}</td></tr>`).join("");
-  const invites = DB.invites.map(inv => `<tr><td>${esc(inv.email)}</td><td>${esc(inv.role)}</td>
+  const invites = DB.invites.map(inv => `<tr><td>${esc(inv.email)}</td><td>${cap(inv.role)}</td>
     <td><span class="pill ${esc(inv.status)}">${esc(inv.status)}</span></td>
     <td class="muted small">${inv.ts ? new Date(inv.ts).toLocaleDateString() : ""}</td></tr>`).join("");
   return `
   <section class="card"><h2>Team${DB.org.name ? " — " + esc(DB.org.name) : ""}</h2>
-    <p class="muted">You are acting as <strong>${esc(DB.role)}</strong>${LIVE ? " (from your organization profile)" : " (switch roles at the top in demo mode)"}.
-    ${LIVE ? "Row-level security enforces these permissions on the server." : "In live mode, Supabase login + row-level security enforces this on the server."}</p>
-    ${users ? `<div class="table-wrap"><table><thead><tr><th>Member</th><th>Role</th><th></th></tr></thead><tbody>${users}</tbody></table></div>`
-      : `<div class="empty">No members yet.</div>`}
+    <p class="muted">Your role: <strong>${cap(DB.role)}</strong>${LIVE ? "" : " (demo: switch roles at the top to see what each role can do)"}.</p>
+    ${users ? `<div class="table-wrap"><table class="users-table"><thead><tr><th>Member</th><th>Role</th><th></th></tr></thead><tbody>${users}</tbody></table></div>`
+      : `<div class="empty plain">No members yet.</div>`}
     ${can("users") ? `<h3>Invite by email</h3>
-      <div class="row">
-        <input type="email" id="inviteEmail" placeholder="teammate@company.com" aria-label="Invite email">
-        <select id="inviteRole" aria-label="Invite role">${ROLES.map(r => `<option ${r === "inspector" ? "selected" : ""}>${r}</option>`).join("")}</select>
-        <button class="btn primary narrow" data-act="invite">INVITE</button>
+      <div class="form-row">
+        <div class="form-grow"><label class="f" for="inviteEmail">Email</label>
+          <input type="email" id="inviteEmail" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="teammate@company.com"></div>
+        <div><label class="f" for="inviteRole">Role</label>
+          <select id="inviteRole">${ROLES.map(r => `<option value="${r}" ${r === "inspector" ? "selected" : ""}>${cap(r)}</option>`).join("")}</select></div>
+        <button class="btn primary form-btn" data-act="invite">Invite</button>
       </div>
-      <p class="muted small">The invite is recorded here${LIVE ? " and in your organization" : ""}. ${LIVE
-        ? "Ask them to sign up with this email; on first login they automatically join this organization with the invited role."
-        : "In live mode the invitee signs up with this email and automatically joins with the invited role."}</p>`
+      <p class="muted small">Tell them to create an account with this exact email. They join your plant automatically with this role.</p>`
       : `<p class="muted small">Only Admin can invite members or change roles.</p>`}
     ${invites ? `<h3>Invites</h3><div class="table-wrap"><table><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Sent</th></tr></thead><tbody>${invites}</tbody></table></div>` : ""}
-    ${!LIVE && can("users") ? `<h3>Add demo user</h3><div class="row">
-      <input type="text" id="newUserName" placeholder="Name">
-      <select id="newUserRole">${ROLES.map(r => `<option>${r}</option>`).join("")}</select>
-      <button class="btn narrow" data-act="add-user">+ ADD</button></div>` : ""}
+    ${!LIVE && can("users") ? `<h3>Add demo user</h3><div class="form-row">
+      <div class="form-grow"><label class="f" for="newUserName">Name</label><input type="text" id="newUserName" placeholder="Name"></div>
+      <div><label class="f" for="newUserRole">Role</label><select id="newUserRole">${ROLES.map(r => `<option value="${r}">${cap(r)}</option>`).join("")}</select></div>
+      <button class="btn form-btn" data-act="add-user">+ Add</button></div>` : ""}
   </section>
   <section class="card"><h2>Role-based access</h2>
-    <div class="table-wrap"><table><thead><tr><th>Role</th><th>Design sheets</th><th>Inspect</th><th>Reports</th><th>Manage users</th></tr></thead>
+    <div class="table-wrap"><table class="matrix-table"><thead><tr><th>Role</th><th>Design</th><th>Inspect</th><th>Reports</th><th>Users</th></tr></thead>
     <tbody>${matrix}</tbody></table></div>
   </section>
   ${!LIVE ? `<section class="card"><h2>Demo data</h2>
@@ -1319,10 +1399,10 @@ function masterSection(kind, title, hint, items, addHtml) {
       <button class="master-del" data-act="del-master" data-kind="${kind}"
         data-value="${esc(value)}" aria-label="Remove ${esc(value)}">✕</button></div>`;
   }).join("");
-  return `<section class="card master-card">
+  return `<section class="card master-card" id="master-${kind}">
     <div class="master-head"><h2>${title}</h2><span class="master-count">${items.length}</span></div>
     <p class="muted small">${hint}</p>
-    <div class="master-list">${rows || `<div class="empty">Nothing here yet. Add the first one below.</div>`}</div>
+    <div class="master-list">${rows || `<div class="empty plain compact">Nothing here yet. Add the first one below.</div>`}</div>
     ${addHtml}
   </section>`;
 }
@@ -1348,11 +1428,16 @@ function viewSettings() {
     <input type="text" id="setOrgName" value="${esc(o.name)}" placeholder="e.g. Acme Automotive">
     <label class="f" for="setPlant">Plant</label>
     <input type="text" id="setPlant" value="${esc(o.plant)}" placeholder="e.g. Plant 1 — Jasper">
-    <div style="height:14px"></div>
-    <button class="btn primary" style="width:100%" data-act="save-settings">SAVE SETTINGS</button>
+    <button class="btn primary btn-block auth-submit" data-act="save-settings">Save settings</button>
   </section>
   <div class="master-title"><h2>Master data</h2>
-    <p class="muted small">Admin only. These lists feed the check sheet designer and Inspect start screen, so supervisors pick instead of typing.</p></div>
+    <p class="muted small">Admin only. Add parts, lines, stations and shifts once — everyone then picks from lists instead of typing.</p>
+    <div class="chip-row jump-row">
+      <a class="chip chip-link" href="#master-parts">Parts</a>
+      <a class="chip chip-link" href="#master-lines">Lines</a>
+      <a class="chip chip-link" href="#master-stations">Stations</a>
+      <a class="chip chip-link" href="#master-shifts">Shifts</a>
+    </div></div>
   ${partsHtml}
   ${simple("lines", "Lines", "Production lines supervisors can pick in the designer.", "e.g. Line 3")}
   ${simple("stations", "Stations", "Inspection stations, e.g. Final QC, Weld Cell.", "e.g. Final QC")}
@@ -1361,14 +1446,16 @@ function viewSettings() {
 
 /* ---------- Audit ---------- */
 function viewAudit() {
-  const rows = DB.audit.slice(0, 100).map(a => `<tr>
-    <td>${new Date(a.ts).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})}</td>
-    <td><strong>${esc(a.event.replace(/_/g, " "))}</strong><div class="muted small">${esc(a.detail)}</div></td>
-    <td>${esc(a.actor)}</td></tr>`).join("");
+  const rows = DB.audit.slice(0, 100).map(a => `<div class="audit-row">
+    <span class="audit-dot" aria-hidden="true"></span>
+    <div class="audit-main"><strong>${esc(cap(a.event.replace(/_/g, " ")))}</strong>
+      ${a.detail ? `<div class="muted small">${esc(a.detail)}</div>` : ""}
+      <div class="muted small">${esc(a.actor)} · ${new Date(a.ts).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})}</div>
+    </div></div>`).join("");
   return `<section class="card"><h2>Audit log</h2>
-    <p class="muted">Sheet created/published, inspections submitted, role changes, invites, and settings changes.</p>
-    ${rows ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Event</th><th>By</th></tr></thead><tbody>${rows}</tbody></table></div>`
-      : `<div class="empty">No events yet. Publish a sheet or submit an inspection.</div>`}
+    <p class="muted">Who did what, newest first.</p>
+    ${rows ? `<div class="audit-list">${rows}</div>`
+      : `<div class="empty plain">No events yet. Publish a sheet or submit an inspection.</div>`}
   </section>`;
 }
 
@@ -1390,15 +1477,18 @@ function viewPricing() {
       <h3>${esc(p.name)}${p.featured ? ' <span class="pill pub">Most popular</span>' : ""}</h3>
       <div class="price">${esc(p.price)}</div><div class="per">${esc(p.per)}</div>
       <ul>${p.features.map(f => `<li>${esc(f)}</li>`).join("")}</ul>
+      <button class="btn ${p.featured ? "primary" : ""} btn-block" data-act="waitlist-plan" data-plan="${p.id}">Get notified</button>
     </div>`).join("")}
   </div>
-  <section class="card" style="margin-top:14px"><h2>Join the waitlist</h2>
-    <div class="row">
-      <input type="email" id="waitlistEmail" placeholder="you@company.com" aria-label="Waitlist email">
-      <select id="waitlistPlan" aria-label="Plan of interest">
-        <option value="plant">Plant</option><option value="enterprise">Enterprise</option><option value="free">Free</option>
-      </select>
-      <button class="btn primary narrow" data-act="waitlist">JOIN WAITLIST</button>
+  <section class="card waitlist-card" id="waitlistCard"><h2>Join the waitlist</h2>
+    <div class="form-row">
+      <div class="form-grow"><label class="f" for="waitlistEmail">Email</label>
+        <input type="email" id="waitlistEmail" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="you@company.com"></div>
+      <div><label class="f" for="waitlistPlan">Plan</label>
+        <select id="waitlistPlan">
+          <option value="plant">Plant</option><option value="enterprise">Enterprise</option><option value="free">Free</option>
+        </select></div>
+      <button class="btn primary form-btn" data-act="waitlist">Join waitlist</button>
     </div>
     <p class="muted small">${DB.waitlist.length
       ? "On this device: " + DB.waitlist.map(w => esc(w.email) + " (" + esc(w.plan) + ")").join(", ")
@@ -1430,6 +1520,7 @@ function renderBottomNav() {
   const primary = PRIMARY_TABS.filter(t => views.includes(t.view));
   const more = views.filter(v => !primary.some(t => t.view === v));
   const moreActive = more.includes(view);
+  nav.style.gridTemplateColumns = "repeat(" + (primary.length + 1) + ",1fr)";
   nav.innerHTML = primary.map(t =>
     `<button class="${view === t.view ? "active" : ""}" data-view="${t.view}" aria-label="${t.label}">
        <span class="ic">${t.icon}</span>${t.label}</button>`).join("") +
@@ -1438,7 +1529,8 @@ function renderBottomNav() {
   if (sheet) {
     sheet.hidden = !moreOpen;
     if (moreOpen) {
-      sheet.innerHTML = "<h3>More</h3>" + more.map(v =>
+      sheet.innerHTML = '<div class="more-head"><h3>More</h3>' +
+        '<button class="icon-btn more-close" data-act="more-toggle" aria-label="Close menu">✕</button></div>' + more.map(v =>
         `<button class="more-item ${view === v ? "active" : ""}" data-view="${v}">
            <span class="ic">${MORE_ICONS[v] || "•"}</span>${VIEW_LABELS[v]}</button>`).join("") +
         (isStandalone() ? "" :
@@ -1501,6 +1593,7 @@ if (inBrowser) {
 /* ---------- Render + events ---------- */
 function render() {
   if (!inBrowser) return;
+  document.body.classList.toggle("auth-mode", authView || (LIVE && !session));
   if (authView || (LIVE && !session)) {
     $tabs.innerHTML = "";
     $app.innerHTML = viewAuth();
@@ -1525,6 +1618,12 @@ function render() {
 if (inBrowser) {
   if ($role) $role.addEventListener("change", onRoleSwitch);
   document.addEventListener("click", e => {
+    if (e.target.classList && e.target.classList.contains("design-modal")) {
+      designPreview = false; designConfirm = false; render(); return;
+    }
+    if (moreOpen && !e.target.closest("#moreSheet") && !e.target.closest("#bottomNav")) {
+      moreOpen = false; renderBottomNav();
+    }
     const tab = e.target.closest("[data-view]");
     if (tab) { view = tab.dataset.view; moreOpen = false; buzz(10); render(); window.scrollTo(0, 0); return; }
     const b = e.target.closest("[data-act]");
@@ -1540,8 +1639,17 @@ if (inBrowser) {
     else if (act === "install-close") { document.getElementById("iosInstallModal").hidden = true; }
     else if (act === "open-auth") { authView = true; authError = ""; render(); }
     else if (act === "close-auth") { authView = false; render(); }
-    else if (act === "auth-mode") { authMode = b.dataset.mode; authError = ""; render(); }
+    else if (act === "auth-mode") { authMode = b.dataset.mode; authError = ""; authNotice = ""; authFieldErrors = {}; render(); }
     else if (act === "auth-login") authLogin();
+    else if (act === "forgot-password") forgotPassword();
+    else if (act === "toggle-password") {
+      showPassword = !showPassword;
+      const pw = document.getElementById("authPassword");
+      const val = pw ? pw.value : "";
+      render();
+      const pw2 = document.getElementById("authPassword");
+      if (pw2) { pw2.value = val; pw2.focus(); }
+    }
     else if (act === "auth-signup") authSignup();
     else if (act === "demo-login") {
       const name = document.getElementById("demoName").value.trim();
@@ -1551,10 +1659,13 @@ if (inBrowser) {
     }
     else if (act === "logout") logout();
     else if (act === "sync-now") syncQueue();
+    else if (act === "pick-sheet") { inspectPick.sheetId = b.dataset.id; buzz(10); render(); }
+    else if (act === "pick-shift") { inspectPick.shift = b.dataset.v; buzz(10); render(); }
+    else if (act === "pick-operator") { inspectPick.operator = b.dataset.v; buzz(10); render(); }
     else if (act === "start-inspect") {
-      inspectState = { sheetId: document.getElementById("inSheet").value,
-        shift: document.getElementById("inShift").value,
-        operator: document.getElementById("inOperator").value,
+      inspectState = { sheetId: inspectPick.sheetId,
+        shift: inspectPick.shift,
+        operator: inspectPick.operator,
         answers: {}, startedAt: Date.now(), lastResult: null, lastQueued: false };
       render(); window.scrollTo(0, 0);
     } else if (act === "stop-inspect") { clearInterval(inspectState.timerId); inspectState = null; render(); }
@@ -1577,6 +1688,15 @@ if (inBrowser) {
     else if (act === "back-sheets") { designId = null; resetDesignerState(); render(); }
     else if (act === "toggle-pub") {
       const s = DB.sheets.find(x => x.id === b.dataset.id);
+      if (s.status !== "published" && sheetIssues(s).length) {
+        designId = s.id; resetDesignerState();
+        const first = sheetIssues(s)[0];
+        if (first.meta) designMetaOpen = true;
+        if (first.field != null) designExpanded = first.field;
+        toast("Fix first: " + first.message); render();
+        if (first.field != null) scrollToCheck(first.field);
+        return;
+      }
       s.status = s.status === "published" ? "draft" : "published";
       if (s.status === "published") s.version = (s.version || 1) + 1;
       delete s.sample;
@@ -1704,7 +1824,19 @@ if (inBrowser) {
     }
     else if (act === "csv") exportCsv();
     else if (act === "clear-filters") {
-      reportFilter = { from: "", to: "", line: "", shift: "", result: "" }; render();
+      reportFilter = { from: "", to: "", line: "", shift: "", result: "", range: "all" }; render();
+    }
+    else if (act === "report-range") {
+      const r = b.dataset.range;
+      const fmt = d => todayKey(d);
+      const now = new Date();
+      reportFilter.range = r;
+      if (r === "today") { reportFilter.from = fmt(now); reportFilter.to = fmt(now); }
+      else if (r === "7d" || r === "30d") {
+        const back = new Date(now); back.setDate(back.getDate() - (r === "7d" ? 6 : 29));
+        reportFilter.from = fmt(back); reportFilter.to = fmt(now);
+      } else { reportFilter.from = ""; reportFilter.to = ""; }
+      render();
     }
     else if (act === "invite") {
       const email = document.getElementById("inviteEmail").value.trim().toLowerCase();
@@ -1768,6 +1900,13 @@ if (inBrowser) {
       const next = document.getElementById(kind === "parts" ? "addPartNumber" : "add-" + kind);
       if (next && act === "add-master") next.focus();
     }
+    else if (act === "waitlist-plan") {
+      const sel = document.getElementById("waitlistPlan");
+      if (sel) sel.value = b.dataset.plan;
+      const card = document.getElementById("waitlistCard");
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+      focusEl("waitlistEmail");
+    }
     else if (act === "waitlist") {
       const email = document.getElementById("waitlistEmail").value.trim().toLowerCase();
       const plan = document.getElementById("waitlistPlan").value;
@@ -1800,6 +1939,14 @@ if (inBrowser) {
   });
   document.addEventListener("input", e => {
     const el = e.target;
+    if (el.id === "sheetSearch") {
+      sheetSearch = el.value;
+      const pos = el.selectionStart;
+      render();
+      const again = document.getElementById("sheetSearch");
+      if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+      return;
+    }
     if (el.dataset.num && inspectState) {
       inspectState.answers[el.dataset.num] = el.value;
       const sheet = DB.sheets.find(s => s.id === inspectState.sheetId);
@@ -1810,7 +1957,8 @@ if (inBrowser) {
         const ng = fieldFailed(f, el.value);
         spec.className = "spec " + (ok ? "ok" : ng ? "ng" : "");
         spec.innerHTML = (f.lsl == null ? "—" : f.lsl) + " to " + (f.usl == null ? "—" : f.usl) +
-          "<br>" + (ok ? "IN SPEC" : ng ? "OUT OF SPEC" : "spec");
+          (f.unit ? " " + esc(f.unit) : "") +
+          "<br>" + (ok ? "IN SPEC ✓" : ng ? "OUT OF SPEC ✕" : "spec");
       }
       return;
     }
@@ -1847,7 +1995,7 @@ if (inBrowser) {
   });
   document.addEventListener("change", e => {
     const el = e.target;
-    if (el.dataset.filter) { reportFilter[el.dataset.filter] = el.value; render(); return; }
+    if (el.dataset.filter) { reportFilter[el.dataset.filter] = el.value; if (el.dataset.filter === "from" || el.dataset.filter === "to") reportFilter.range = ""; render(); return; }
     if (el.dataset.userRole) {
       const u = DB.users.find(x => x.id === el.dataset.userRole);
       if (u && can("users")) {
@@ -1879,6 +2027,25 @@ if (inBrowser) {
      pass/fail), Enter submit & next when required checks are complete.
      Ignored while typing in any input/textarea/select. */
   document.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      if (moreOpen) { moreOpen = false; renderBottomNav(); }
+      if (designPreview || designConfirm) { designPreview = false; designConfirm = false; render(); }
+      const m = document.getElementById("iosInstallModal");
+      if (m && !m.hidden) m.hidden = true;
+      return;
+    }
+    if (e.key === "Enter" && e.target && e.target.tagName === "INPUT") {
+      const id = e.target.id || "";
+      const click = sel => { const el = document.querySelector(sel); if (el) { e.preventDefault(); el.click(); } };
+      if (["authName", "authOrg", "authEmail", "authPassword"].includes(id))
+        click(authMode === "signup" ? '[data-act="auth-signup"]' : '[data-act="auth-login"]');
+      else if (id === "demoName" || id === "demoEmail") click('[data-act="demo-login"]');
+      else if (id === "inviteEmail") click('[data-act="invite"]');
+      else if (id === "waitlistEmail") click('[data-act="waitlist"]');
+      else if (id === "newUserName") click('[data-act="add-user"]');
+      else if (id === "setOrgName" || id === "setPlant") click('[data-act="save-settings"]');
+      if (["authName","authOrg","authEmail","authPassword","demoName","demoEmail","inviteEmail","waitlistEmail","newUserName","setOrgName","setPlant"].includes(id)) return;
+    }
     if (e.key === "Enter" && e.target &&
         (e.target.id === "quickCheck" || e.target.id.startsWith("add-") ||
          e.target.id === "addPartNumber" || e.target.id === "addPartName")) {
