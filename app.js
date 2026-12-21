@@ -530,9 +530,16 @@ function viewAuth() {
     <button class="btn primary" style="width:100%;min-height:72px;font-size:20px" data-act="demo-login">CONTINUE IN DEMO</button>
     <div style="height:10px"></div>
     <button class="btn" style="width:100%" data-act="close-auth">Skip — just use the demo</button>`;
-  return `<div class="auth-wrap"><section class="card">
-    <h2>${LIVE ? "Quality Inspection" : "Demo log in"}</h2>
-    <p class="muted">Fast check sheets for high-volume plants.</p>
+  return `<div class="auth-wrap">
+  <div class="auth-hero">
+    <div class="mark">QI</div>
+    <h1>Quality Inspection</h1>
+    <p>Fast check sheets for high-volume plants. Inspect in seconds, see yield live.</p>
+    <div class="auth-chips"><span>Glove-friendly</span><span>Works offline</span><span>FPY + Pareto</span></div>
+  </div>
+  <section class="card">
+    <h2>${LIVE ? "Welcome back" : "Demo log in"}</h2>
+    <p class="muted">${LIVE ? "Log in to your plant workspace." : "Fast check sheets for high-volume plants."}</p>
     ${authError ? `<div class="error-box">${esc(authError)}</div>` : ""}
     ${authNotice ? `<div class="ok-box">${esc(authNotice)}</div>` : ""}
     ${liveFields}
