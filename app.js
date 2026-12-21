@@ -90,6 +90,52 @@ function sheetIssues(sheet) {
   });
   return issues;
 }
+/* ---------- Master data (admin-managed) ---------- */
+const MASTER_KINDS = ["parts", "lines", "stations", "shifts"];
+function normalizeMaster(org) {
+  org = org || {};
+  const cleanList = v => [...new Set((Array.isArray(v) ? v : [])
+    .map(x => String(x == null ? "" : x).trim()).filter(Boolean))];
+  const parts = [];
+  (Array.isArray(org.parts) ? org.parts : []).forEach(x => {
+    const number = String((x && x.number) || "").trim();
+    const name = String((x && x.name) || "").trim();
+    if (number && !parts.some(q => q.number.toLowerCase() === number.toLowerCase()))
+      parts.push({ number, name });
+  });
+  return { parts, lines: cleanList(org.lines),
+    stations: cleanList(org.stations),
+    shifts: cleanList(org.shifts).length ? cleanList(org.shifts) : ["1st", "2nd", "3rd"] };
+}
+function addMasterItem(org, kind, value, extra) {
+  const m = normalizeMaster(org);
+  if (kind === "parts") {
+    const number = String(value || "").trim(), name = String(extra || "").trim();
+    if (!number) return { ok: false, error: "Enter a part number" };
+    if (m.parts.some(q => q.number.toLowerCase() === number.toLowerCase()))
+      return { ok: false, error: "Part " + number + " is already in the list" };
+    m.parts.push({ number, name });
+  } else if (MASTER_KINDS.includes(kind)) {
+    const v = String(value || "").trim();
+    if (!v) return { ok: false, error: "Type a name first" };
+    if (m[kind].some(q => q.toLowerCase() === v.toLowerCase()))
+      return { ok: false, error: v + " is already in the list" };
+    m[kind].push(v);
+  } else return { ok: false, error: "Unknown list" };
+  Object.assign(org, m);
+  return { ok: true };
+}
+function removeMasterItem(org, kind, value) {
+  const m = normalizeMaster(org);
+  if (kind === "parts") m.parts = m.parts.filter(q => q.number !== value);
+  else if (MASTER_KINDS.includes(kind)) m[kind] = m[kind].filter(q => q !== value);
+  Object.assign(org, m);
+  return m;
+}
+function findPart(org, number) {
+  const n = String(number || "").trim().toLowerCase();
+  return normalizeMaster(org).parts.find(q => q.number.toLowerCase() === n) || null;
+}
 function groupStats(list, keyFn) {
   const groups = {};
   list.forEach(i => {
@@ -160,13 +206,14 @@ function seedData() {
   }
   return { role: "admin", users, sheets: [sheet], inspections, seeded: true,
     org: { id: uid(), name: "Demo Plant", plant: "Sample plant", plan: "free", sample: true,
-           lines: ["Line 1", "Line 2", "Line 3"], shifts: ["1st", "2nd", "3rd"] },
+           lines: ["Line 1", "Line 2", "Line 3"], shifts: ["1st", "2nd", "3rd"],
+           parts: [{ number: "SA-1042", name: "Suspension Arm" }], stations: ["Final QC", "Weld Cell"] },
     invites: [], audit: [], waitlist: [], queue: [], demoUser: null };
 }
 function migrate(db) {
   db.org = db.org || { id: uid(), name: "", plant: "", plan: "free",
     lines: ["Line 1", "Line 2", "Line 3"], shifts: ["1st", "2nd", "3rd"] };
-  db.org.lines = db.org.lines || []; db.org.shifts = db.org.shifts || ["1st", "2nd", "3rd"];
+  Object.assign(db.org, normalizeMaster(db.org));
   db.invites = db.invites || []; db.audit = db.audit || [];
   db.waitlist = db.waitlist || []; db.queue = db.queue || [];
   if (!("demoUser" in db)) db.demoUser = null;
@@ -279,10 +326,15 @@ async function loadLiveData() {
   DB.role = profile.role;
   const orgs = await sbFetch(rest("organizations", "id=eq." + profile.org_id + "&select=*"));
   if (orgs && orgs[0]) {
+    const md = (orgs[0].master_data && typeof orgs[0].master_data === "object")
+      ? orgs[0].master_data : null; // null until master_data migration runs
     DB.org = { id: orgs[0].id, name: orgs[0].name, plant: orgs[0].plant || "",
       plan: orgs[0].plan || "free",
       lines: Array.isArray(orgs[0].lines) ? orgs[0].lines : [],
-      shifts: Array.isArray(orgs[0].shifts) && orgs[0].shifts.length ? orgs[0].shifts : ["1st", "2nd", "3rd"] };
+      shifts: Array.isArray(orgs[0].shifts) && orgs[0].shifts.length ? orgs[0].shifts : ["1st", "2nd", "3rd"],
+      parts: md && Array.isArray(md.parts) ? md.parts : (DB.org.parts || []),
+      stations: md && Array.isArray(md.stations) ? md.stations : (DB.org.stations || []) };
+    Object.assign(DB.org, normalizeMaster(DB.org));
   }
   const [sheets, inspections, team, invites, audit] = await Promise.all([
     sbFetch(rest("check_sheets", "select=*&order=created_at.desc")),
@@ -376,6 +428,22 @@ async function bootstrapOrg() {
 function liveWrite(promise, failMsg) {
   if (!LIVE || !session) return;
   promise.catch(e => toast((failMsg || "Sync failed") + ": " + e.message));
+}
+/* Org sync incl. master data. If the master_data column does not exist yet
+   (migration not run), retry without it so settings still sync and parts/
+   stations simply stay on this device. */
+let masterSyncWarned = false;
+function syncOrg() {
+  if (!LIVE || !session || !isUuid(DB.org.id)) return;
+  const base = { name: DB.org.name, plant: DB.org.plant,
+    lines: DB.org.lines, shifts: DB.org.shifts };
+  const url = rest("organizations", "id=eq." + DB.org.id);
+  sbFetch(url, { method: "PATCH", prefer: "return=minimal",
+    body: { ...base, master_data: { parts: DB.org.parts, stations: DB.org.stations } } })
+    .catch(() => sbFetch(url, { method: "PATCH", prefer: "return=minimal", body: base })
+      .then(() => { if (!masterSyncWarned) { masterSyncWarned = true;
+        toast("Saved on this device. Parts/stations sync needs the master_data update."); } })
+      .catch(e => toast("Settings sync failed: " + e.message)));
 }
 function syncSheet(sheet) {
   if (!LIVE || !session) return;
@@ -1027,10 +1095,13 @@ function viewDesigner() {
       <button class="meta-summary" data-act="toggle-meta" aria-expanded="${designMetaOpen}">
         <span>${esc(metaSummary)}</span><span aria-hidden="true">${designMetaOpen ? "▾" : "›"}</span></button>
       ${designMetaOpen ? `<div class="meta-fields">
-        <div><label class="f">Part number</label><input type="text" value="${esc(s.part)}" data-meta="part" placeholder="e.g. SA-1042"></div>
+        <div><label class="f">Part number</label><input type="text" value="${esc(s.part)}" data-meta="part" list="orgParts" placeholder="Pick or type part number" autocomplete="off">
+          <datalist id="orgParts">${(DB.org.parts || []).map(pt => `<option value="${esc(pt.number)}" label="${esc(pt.name)}">`).join("")}</datalist>
+          ${findPart(DB.org, s.part) && findPart(DB.org, s.part).name ? `<div class="muted small part-name-hint">${esc(findPart(DB.org, s.part).name)}</div>` : ""}</div>
         <div><label class="f">Line</label><input type="text" value="${esc(s.line)}" data-meta="line" list="orgLines" placeholder="e.g. Line 3">
           <datalist id="orgLines">${(DB.org.lines || []).map(l => `<option value="${esc(l)}">`).join("")}</datalist></div>
-        <div><label class="f">Station</label><input type="text" value="${esc(s.station || "")}" data-meta="station" placeholder="e.g. Final QC"></div>
+        <div><label class="f">Station</label><input type="text" value="${esc(s.station || "")}" data-meta="station" list="orgStations" placeholder="Pick or type station" autocomplete="off">
+          <datalist id="orgStations">${(DB.org.stations || []).map(x => `<option value="${esc(x)}">`).join("")}</datalist></div>
       </div>` : ""}
     </section>
 
@@ -1238,8 +1309,38 @@ function viewTeam() {
 }
 
 /* ---------- Settings ---------- */
+function masterSection(kind, title, hint, items, addHtml) {
+  const rows = items.map(it => {
+    const value = kind === "parts" ? it.number : it;
+    const label = kind === "parts"
+      ? `<strong>${esc(it.number)}</strong>${it.name ? ` <span class="muted">· ${esc(it.name)}</span>` : ""}`
+      : esc(it);
+    return `<div class="master-row"><span class="master-main">${label}</span>
+      <button class="master-del" data-act="del-master" data-kind="${kind}"
+        data-value="${esc(value)}" aria-label="Remove ${esc(value)}">✕</button></div>`;
+  }).join("");
+  return `<section class="card master-card">
+    <div class="master-head"><h2>${title}</h2><span class="master-count">${items.length}</span></div>
+    <p class="muted small">${hint}</p>
+    <div class="master-list">${rows || `<div class="empty">Nothing here yet. Add the first one below.</div>`}</div>
+    ${addHtml}
+  </section>`;
+}
 function viewSettings() {
   const o = DB.org;
+  const partsHtml = masterSection("parts", "Parts",
+    "Supervisors pick these in the check sheet designer. Part name auto-fills the sheet name.",
+    o.parts || [],
+    `<div class="master-add">
+       <input type="text" id="addPartNumber" placeholder="Part number" aria-label="Part number" autocomplete="off">
+       <input type="text" id="addPartName" placeholder="Part name" aria-label="Part name" autocomplete="off">
+       <button class="btn primary" data-act="add-master" data-kind="parts">Add</button>
+     </div>`);
+  const simple = (kind, title, hint, ph) => masterSection(kind, title, hint, o[kind] || [],
+    `<div class="master-add">
+       <input type="text" id="add-${kind}" placeholder="${ph}" aria-label="${title}" autocomplete="off" enterkeyhint="done">
+       <button class="btn primary" data-act="add-master" data-kind="${kind}">Add</button>
+     </div>`);
   return `<section class="card"><h2>Organization settings</h2>
     <p class="muted">Plan: <strong>${esc(o.plan || "free")}</strong> · Mode: <strong>${LIVE ? "Live (Supabase)" : "Demo (this device)"}</strong>
     ${DB.queue.length ? ` · <strong>${DB.queue.length} queued</strong> <button class="btn small-btn" data-act="sync-now">Sync now</button>` : ""}</p>
@@ -1247,14 +1348,15 @@ function viewSettings() {
     <input type="text" id="setOrgName" value="${esc(o.name)}" placeholder="e.g. Acme Automotive">
     <label class="f" for="setPlant">Plant</label>
     <input type="text" id="setPlant" value="${esc(o.plant)}" placeholder="e.g. Plant 1 — Jasper">
-    <label class="f" for="setLines">Lines (one per line)</label>
-    <textarea id="setLines">${esc((o.lines || []).join("\n"))}</textarea>
-    <label class="f" for="setShifts">Shifts (one per line)</label>
-    <textarea id="setShifts">${esc((o.shifts || []).join("\n"))}</textarea>
     <div style="height:14px"></div>
     <button class="btn primary" style="width:100%" data-act="save-settings">SAVE SETTINGS</button>
-    <p class="muted small">Lines appear as suggestions in the sheet designer; shifts appear on the Inspect start screen. Only Admin can open this view.</p>
-  </section>`;
+  </section>
+  <div class="master-title"><h2>Master data</h2>
+    <p class="muted small">Admin only. These lists feed the check sheet designer and Inspect start screen, so supervisors pick instead of typing.</p></div>
+  ${partsHtml}
+  ${simple("lines", "Lines", "Production lines supervisors can pick in the designer.", "e.g. Line 3")}
+  ${simple("stations", "Stations", "Inspection stations, e.g. Final QC, Weld Cell.", "e.g. Final QC")}
+  ${simple("shifts", "Shifts", "Inspectors pick their shift when starting an inspection.", "e.g. 1st")}`;
 }
 
 /* ---------- Audit ---------- */
@@ -1640,17 +1742,31 @@ if (inBrowser) {
     else if (act === "save-settings") {
       DB.org.name = document.getElementById("setOrgName").value.trim();
       DB.org.plant = document.getElementById("setPlant").value.trim();
-      DB.org.lines = document.getElementById("setLines").value.split("\n").map(x => x.trim()).filter(Boolean);
-      DB.org.shifts = document.getElementById("setShifts").value.split("\n").map(x => x.trim()).filter(Boolean);
       delete DB.org.sample;
       save(); logAudit("settings_changed", DB.org.name + " · " + DB.org.plant);
-      if (LIVE && session && isUuid(DB.org.id)) {
-        liveWrite(sbFetch(rest("organizations", "id=eq." + DB.org.id), { method: "PATCH",
-          prefer: "return=minimal",
-          body: { name: DB.org.name, plant: DB.org.plant, lines: DB.org.lines, shifts: DB.org.shifts } }),
-          "Settings sync failed");
-      }
+      syncOrg();
       toast("Settings saved"); renderHeader(); render();
+    }
+    else if (act === "add-master" || act === "del-master") {
+      if (!can("settings")) { toast("Only Admin can change master data"); return; }
+      const kind = b.dataset.kind;
+      if (act === "add-master") {
+        const r = kind === "parts"
+          ? addMasterItem(DB.org, kind,
+              document.getElementById("addPartNumber").value,
+              document.getElementById("addPartName").value)
+          : addMasterItem(DB.org, kind, document.getElementById("add-" + kind).value);
+        if (!r.ok) { toast(r.error); return; }
+        toast("Added");
+      } else {
+        removeMasterItem(DB.org, kind, b.dataset.value);
+        toast("Removed");
+      }
+      delete DB.org.sample;
+      save(); logAudit("master_data_changed", kind);
+      syncOrg(); buzz(10); render();
+      const next = document.getElementById(kind === "parts" ? "addPartNumber" : "add-" + kind);
+      if (next && act === "add-master") next.focus();
     }
     else if (act === "waitlist") {
       const email = document.getElementById("waitlistEmail").value.trim().toLowerCase();
@@ -1704,8 +1820,10 @@ if (inBrowser) {
     if (sheet && el.dataset.meta) {
       sheet[el.dataset.meta] = el.value; delete sheet.sample;
       if (el.dataset.meta === "part" && el.value.trim() &&
-          (!sheet.name || sheet.name === "New check sheet")) {
-        sheet.name = el.value.trim() + " inspection";
+          (!sheet.name || sheet.name === "New check sheet" ||
+           / inspection$/.test(sheet.name))) {
+        const pt = findPart(DB.org, el.value);
+        sheet.name = (pt && pt.name ? pt.name : el.value.trim()) + " inspection";
         const nameEl = document.getElementById("sheetName");
         if (nameEl) nameEl.value = sheet.name;
       }
@@ -1761,7 +1879,16 @@ if (inBrowser) {
      pass/fail), Enter submit & next when required checks are complete.
      Ignored while typing in any input/textarea/select. */
   document.addEventListener("keydown", e => {
-    if (e.key === "Enter" && e.target && e.target.id === "quickCheck") {
+    if (e.key === "Enter" && e.target &&
+        (e.target.id === "quickCheck" || e.target.id.startsWith("add-") ||
+         e.target.id === "addPartNumber" || e.target.id === "addPartName")) {
+      if (e.target.id !== "quickCheck") {
+        e.preventDefault();
+        const kind = e.target.id.startsWith("add-") ? e.target.id.slice(4) : "parts";
+        const add = document.querySelector(`[data-act="add-master"][data-kind="${kind}"]`);
+        if (add) add.click();
+        return;
+      }
       e.preventDefault();
       const add = document.querySelector('[data-act="quick-add"]');
       if (add) add.click();
@@ -1821,5 +1948,6 @@ if (inBrowser) {
 /* Node export for tests/logic.test.js (ignored in the browser). */
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { PERMS, ROLES, canFor, statsFor, fieldDone, fieldFailed,
-    groupStats, trendByDay, pareto, enqueue, dequeue, esc, todayKey, isUuid, sheetIssues };
+    groupStats, trendByDay, pareto, enqueue, dequeue, esc, todayKey, isUuid, sheetIssues,
+    normalizeMaster, addMasterItem, removeMasterItem, findPart };
 }

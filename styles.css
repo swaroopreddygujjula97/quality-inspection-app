@@ -1,23 +1,23 @@
 /* QInspect — premium, professional, mobile-first.
    Design system: 4/8pt spacing, refined type scale, soft elevation,
-   one teal-to-blue accent gradient, glass bars, semantic pass/fail.
+   deep indigo/violet primary, warm amber accent, glass bars, semantic pass/fail.
    Shop-floor rules kept: giant tap targets, one-thumb reach, no
    horizontal scroll at 360–430px, safe areas, 17px inputs. */
 :root{
-  --accent:#0d9488; --accent-dark:#0f766e; --accent-2:#2563eb;
-  --grad:linear-gradient(135deg,#0f766e 0%,#0d9488 45%,#0891b2 100%);
-  --bg:#f3f5f7; --card:#ffffff; --ink:#0b1220; --ink-2:#334155;
-  --muted:#64748b; --faint:#94a3b8; --line:#e2e8f0; --line-soft:#edf1f5;
-  --fill:#f1f5f9;
+  --accent:#4f46e5; --accent-dark:#4338ca; --accent-2:#f59e0b;
+  --grad:linear-gradient(135deg,#4338ca 0%,#4f46e5 45%,#7c3aed 100%);
+  --bg:#eef0f7; --card:#ffffff; --ink:#14102e; --ink-2:#37335c;
+  --muted:#5f5b82; --faint:#8f8bb3; --line:#dcd9ef; --line-soft:#e6e3f4;
+  --fill:#eceaf7;
   --green:#15803d; --green-bg:#e8f7ee; --green-line:#bbe7c9;
   --red:#dc2626; --red-bg:#fdecec; --red-line:#f6c9c6;
   --amber:#b45309; --amber-bg:#fdf3e3; --amber-line:#f0dcb4;
   --tap:60px; --tabbar-h:68px;
   --r-sm:12px; --r-md:16px; --r-lg:20px; --r-xl:24px;
-  --shadow-sm:0 1px 2px rgba(11,18,32,.05),0 1px 3px rgba(11,18,32,.04);
-  --shadow-md:0 4px 16px rgba(11,18,32,.07),0 1px 4px rgba(11,18,32,.05);
-  --shadow-lg:0 16px 40px rgba(11,18,32,.14),0 4px 12px rgba(11,18,32,.08);
-  --shadow-accent:0 8px 20px rgba(13,148,136,.32);
+  --shadow-sm:0 1px 2px rgba(20,16,46,.05),0 1px 3px rgba(20,16,46,.04);
+  --shadow-md:0 4px 16px rgba(20,16,46,.07),0 1px 4px rgba(20,16,46,.05);
+  --shadow-lg:0 16px 40px rgba(20,16,46,.14),0 4px 12px rgba(20,16,46,.08);
+  --shadow-accent:0 8px 20px rgba(79,70,229,.32);
   --ease:cubic-bezier(.22,.9,.28,1);
   color-scheme:light;
 }
@@ -26,8 +26,8 @@ html{-webkit-text-size-adjust:100%;overscroll-behavior-y:none;scroll-behavior:sm
 body{margin:0;color:var(--ink);font-size:17px;line-height:1.5;letter-spacing:-.005em;
   font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Inter,Roboto,Arial,sans-serif;
   background:
-    radial-gradient(720px 360px at 85% -120px,rgba(13,148,136,.14),transparent 65%),
-    radial-gradient(640px 340px at -10% -80px,rgba(37,99,235,.10),transparent 65%),
+    radial-gradient(720px 360px at 85% -120px,rgba(79,70,229,.14),transparent 65%),
+    radial-gradient(640px 340px at -10% -80px,rgba(245,158,11,.10),transparent 65%),
     var(--bg);
   background-attachment:fixed;
   -webkit-tap-highlight-color:transparent;overflow-x:hidden;
@@ -37,15 +37,15 @@ button{cursor:pointer;-webkit-user-select:none;user-select:none;touch-action:man
   transition:transform .12s var(--ease),background-color .18s ease,border-color .18s ease,
              box-shadow .18s ease,color .18s ease,opacity .18s ease}
 button:active{transform:scale(.975)}
-:focus-visible{outline:3px solid rgba(13,148,136,.55);outline-offset:2px;border-radius:8px}
+:focus-visible{outline:3px solid rgba(79,70,229,.55);outline-offset:2px;border-radius:8px}
 img,table{max-width:100%}
-::selection{background:rgba(13,148,136,.25)}
+::selection{background:rgba(79,70,229,.25)}
 
 /* ---------- Header: glass, brand gradient mark ---------- */
 .topbar{position:sticky;top:0;z-index:30;
   background:rgba(255,255,255,.78);
   -webkit-backdrop-filter:blur(18px) saturate(1.6);backdrop-filter:blur(18px) saturate(1.6);
-  border-bottom:1px solid rgba(226,232,240,.8);
+  border-bottom:1px solid rgba(220,217,239,.8);
   display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;
   padding:calc(10px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
           10px calc(16px + env(safe-area-inset-left))}
@@ -142,7 +142,7 @@ input[type=date],select,textarea{width:100%;min-height:56px;border:1.5px solid v
   transition:border-color .18s ease,box-shadow .18s ease}
 input::placeholder,textarea::placeholder{color:var(--faint)}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);
-  box-shadow:0 0 0 4px rgba(13,148,136,.16)}
+  box-shadow:0 0 0 4px rgba(79,70,229,.16)}
 textarea{min-height:88px;resize:vertical}
 label.f{display:block;font-weight:700;font-size:13.5px;color:var(--ink-2);
   letter-spacing:.01em;margin:18px 0 7px}
@@ -248,7 +248,7 @@ th{color:var(--faint);font-size:11.5px;font-weight:800;text-transform:uppercase;
 /* ---------- Toast, empty, notice ---------- */
 .toast{position:fixed;left:50%;transform:translateX(-50%) translateY(16px) scale(.97);
   bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 18px);
-  background:rgba(11,18,32,.94);color:#fff;font-weight:700;font-size:15.5px;border-radius:999px;
+  background:rgba(20,16,46,.94);color:#fff;font-weight:700;font-size:15.5px;border-radius:999px;
   padding:14px 24px;opacity:0;pointer-events:none;z-index:70;max-width:92vw;text-align:center;
   box-shadow:var(--shadow-lg);transition:opacity .25s ease,transform .25s var(--ease)}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0) scale(1)}
@@ -265,7 +265,7 @@ th{color:var(--faint);font-size:11.5px;font-weight:800;text-transform:uppercase;
 .auth-hero{text-align:center;padding:10px 8px 22px}
 .auth-hero .mark{width:72px;height:72px;margin:0 auto 16px;border-radius:20px;background:var(--grad);
   color:#fff;display:grid;place-items:center;font-size:26px;font-weight:850;letter-spacing:.03em;
-  box-shadow:0 18px 36px rgba(13,148,136,.38),inset 0 1px 0 rgba(255,255,255,.4)}
+  box-shadow:0 18px 36px rgba(79,70,229,.38),inset 0 1px 0 rgba(255,255,255,.4)}
 .auth-hero h1{margin:0;font-size:32px;font-weight:850;letter-spacing:-.03em;line-height:1.12}
 .auth-hero p{margin:8px auto 0;color:var(--muted);font-size:16px;max-width:340px}
 .auth-chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:18px}
@@ -315,7 +315,7 @@ select.role-select{min-height:52px;width:auto;font-weight:650}
     bottom:calc(10px + env(safe-area-inset-bottom));
     background:rgba(255,255,255,.84);
     -webkit-backdrop-filter:blur(20px) saturate(1.7);backdrop-filter:blur(20px) saturate(1.7);
-    border:1px solid rgba(226,232,240,.9);box-shadow:var(--shadow-lg);padding:6px}
+    border:1px solid rgba(220,217,239,.9);box-shadow:var(--shadow-lg);padding:6px}
   .bottom-nav button{min-height:58px;border:0;background:transparent;color:var(--muted);
     font-size:11px;font-weight:750;display:flex;flex-direction:column;
     align-items:center;justify-content:center;gap:2px;padding:6px 2px;border-radius:18px}
@@ -346,7 +346,7 @@ select.role-select{min-height:52px;width:auto;font-weight:650}
 
 /* ---------- Install banner + iOS modal ---------- */
 .install-banner{position:fixed;left:12px;right:12px;z-index:44;display:flex;gap:12px;
-  align-items:center;background:rgba(11,18,32,.94);color:#fff;border-radius:var(--r-lg);
+  align-items:center;background:rgba(20,16,46,.94);color:#fff;border-radius:var(--r-lg);
   padding:13px 15px;box-shadow:var(--shadow-lg);
   bottom:calc(16px + env(safe-area-inset-bottom));animation:sheetUp .3s var(--ease)}
 @media(max-width:760px){
@@ -359,7 +359,7 @@ select.role-select{min-height:52px;width:auto;font-weight:650}
   color:#fff;font-weight:800;padding:0 22px;box-shadow:var(--shadow-accent)}
 .install-x{min-width:44px;min-height:44px;border:0;border-radius:50%;
   background:rgba(255,255,255,.16);color:#fff;font-weight:800}
-.modal-backdrop{position:fixed;inset:0;z-index:60;background:rgba(11,18,32,.5);
+.modal-backdrop{position:fixed;inset:0;z-index:60;background:rgba(20,16,46,.5);
   -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
   display:grid;place-items:end center;padding:12px}
 .modal-backdrop[hidden]{display:none}
@@ -372,8 +372,8 @@ select.role-select{min-height:52px;width:auto;font-weight:650}
 
 /* ---------- Dark mode: same system, deep neutrals ---------- */
 @media(prefers-color-scheme:dark){
-  :root{--bg:#0a0f16;--card:#121a26;--ink:#f1f5f9;--ink-2:#cbd5e1;
-    --muted:#94a3b8;--faint:#64748b;--line:#263244;--line-soft:#1c2737;--fill:#182234;
+  :root{--bg:#0d0a1f;--card:#1a1633;--ink:#f3f1ff;--ink-2:#d6d1f5;
+    --muted:#a5a0c9;--faint:#76719c;--line:#322b57;--line-soft:#28224a;--fill:#221c42;
     --green:#4ade80;--green-bg:#0e2b1a;--green-line:#1d4d30;
     --red:#f87171;--red-bg:#331414;--red-line:#5c2323;
     --amber:#fbbf24;--amber-bg:#2e2208;--amber-line:#54400f;
@@ -382,21 +382,21 @@ select.role-select{min-height:52px;width:auto;font-weight:650}
     --shadow-lg:0 18px 44px rgba(0,0,0,.55);
     color-scheme:dark}
   body{background:
-    radial-gradient(720px 360px at 85% -120px,rgba(13,148,136,.2),transparent 65%),
-    radial-gradient(640px 340px at -10% -80px,rgba(37,99,235,.16),transparent 65%),
+    radial-gradient(720px 360px at 85% -120px,rgba(79,70,229,.2),transparent 65%),
+    radial-gradient(640px 340px at -10% -80px,rgba(245,158,11,.16),transparent 65%),
     var(--bg);background-attachment:fixed}
-  .topbar{background:rgba(10,15,22,.78);border-bottom-color:rgba(38,50,68,.8)}
-  .tab.active{background:#f1f5f9;color:#0a0f16}
+  .topbar{background:rgba(13,10,31,.78);border-bottom-color:rgba(50,43,87,.8)}
+  .tab.active{background:#f3f1ff;color:#0d0a1f}
   .tab:hover{background:rgba(255,255,255,.06)}
-  .btn.navy{background:#f1f5f9;border-color:#f1f5f9;color:#0a0f16}
-  .choices button.sel{background:#f1f5f9;color:#0a0f16;border-color:#f1f5f9}
-  .submit-bar{background:rgba(18,26,38,.85)}
-  .bottom-nav{background:rgba(18,26,38,.86);border-color:rgba(38,50,68,.9)}
-  .more-sheet{background:rgba(18,26,38,.94)}
-  .auth-chips span{background:rgba(18,26,38,.85)}
-  .install-banner{background:rgba(241,245,249,.96);color:#0a0f16}
-  .install-x{background:rgba(10,15,22,.1);color:#0a0f16}
-  .toast{background:rgba(241,245,249,.96);color:#0a0f16}
+  .btn.navy{background:#f1f5f9;border-color:#f3f1ff;color:#0d0a1f}
+  .choices button.sel{background:#f3f1ff;color:#0d0a1f;border-color:#f1f5f9}
+  .submit-bar{background:rgba(26,22,51,.85)}
+  .bottom-nav{background:rgba(26,22,51,.86);border-color:rgba(50,43,87,.9)}
+  .more-sheet{background:rgba(26,22,51,.94)}
+  .auth-chips span{background:rgba(26,22,51,.85)}
+  .install-banner{background:rgba(241,245,249,.96);color:#0d0a1f}
+  .install-x{background:rgba(13,10,31,.1);color:#0d0a1f}
+  .toast{background:rgba(241,245,249,.96);color:#0d0a1f}
   .notice{color:#fde8bd}
   .error-box{color:#fecaca} .ok-box{color:#bbf7d0}
   .result-banner.pass{background:linear-gradient(160deg,#0e2b1a,#123a22)}
@@ -471,7 +471,7 @@ select.role-select{min-height:52px;width:auto;font-weight:650}
 .design-status.good{color:var(--green)} .design-status.bad{color:var(--amber)}
 .design-bar-btns{display:flex;gap:10px;flex:1 1 260px;justify-content:flex-end}
 .design-bar-btns .btn{flex:1 1 120px;min-height:60px}
-.design-modal{position:fixed;inset:0;z-index:60;background:rgba(11,18,32,.48);
+.design-modal{position:fixed;inset:0;z-index:60;background:rgba(20,16,46,.48);
   display:flex;align-items:flex-end;justify-content:center;padding:0}
 .design-modal-card{background:var(--bg);width:100%;max-width:760px;max-height:92dvh;overflow-y:auto;
   border-radius:24px 24px 0 0;padding:22px 18px calc(22px + env(safe-area-inset-bottom));
@@ -486,3 +486,54 @@ select.role-select{min-height:52px;width:auto;font-weight:650}
 .confirm-list dt{color:var(--muted);font-weight:650}
 .confirm-list dd{margin:0;font-weight:800;text-align:right;overflow-wrap:anywhere}
 @media(max-width:420px){.quick-add .btn{padding:10px 20px}.design-bar-btns{flex-basis:100%}}
+
+/* ---------- Native app shell ---------- */
+html{height:100%}
+body{min-height:100dvh;-webkit-overflow-scrolling:touch;overscroll-behavior-y:none}
+@media(max-width:760px){
+  .topbar{border-bottom:0;background:rgba(238,240,247,.82)}
+  .app{padding-top:8px}
+  .card h2{font-size:22px}
+  .bottom-nav{left:0;right:0;bottom:0;border-radius:0;border:0;
+    border-top:1px solid var(--line-soft);
+    padding:6px 8px calc(6px + env(safe-area-inset-bottom));
+    background:rgba(255,255,255,.88)}
+  .bottom-nav button{min-height:54px;border-radius:14px}
+  .bottom-nav button.active{color:var(--accent-dark);background:var(--fill);box-shadow:none}
+  .bottom-nav button.active .ic{color:var(--accent)}
+  .more-sheet{left:0;right:0;bottom:0;border-radius:26px 26px 0 0}
+  .install-banner{left:10px;right:10px}
+}
+@media(display-mode:standalone){
+  .tabs{display:none}
+}
+button{-webkit-touch-callout:none}
+input,select,textarea{-webkit-appearance:none;appearance:none}
+select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%235f5b82' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 16px center;padding-right:40px!important}
+input[type=checkbox]{-webkit-appearance:auto;appearance:auto}
+
+/* ---------- Master data (Admin) ---------- */
+.master-title{margin:26px 4px 14px}
+.master-title h2{margin:0 0 4px;font-size:24px;font-weight:850;letter-spacing:-.02em}
+.master-card{padding:20px 18px}
+.master-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.master-count{background:var(--grad);color:#fff;font-weight:850;font-size:14px;
+  min-width:34px;height:34px;border-radius:999px;display:grid;place-items:center;padding:0 10px}
+.master-list{display:flex;flex-direction:column;margin-top:12px}
+.master-row{display:flex;align-items:center;gap:10px;min-height:56px;
+  padding:8px 2px;border-bottom:1px solid var(--line-soft)}
+.master-row:last-child{border-bottom:0}
+.master-main{flex:1 1 auto;min-width:0;font-weight:700;overflow-wrap:anywhere}
+.master-del{flex:0 0 auto;min-width:48px;min-height:48px;border-radius:50%;
+  border:1px solid var(--line);background:var(--card);color:var(--red);font-weight:850}
+.master-add{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.master-add input{flex:1 1 140px;min-width:0;min-height:60px}
+.master-add .btn{flex:0 0 auto;min-height:60px;padding:10px 30px}
+.part-name-hint{margin-top:6px;font-weight:700;color:var(--accent-dark)}
+@media(prefers-color-scheme:dark){
+  @media(max-width:760px){
+    .topbar{background:rgba(13,10,31,.82)}
+    .bottom-nav{background:rgba(26,22,51,.9)}
+  }
+}
