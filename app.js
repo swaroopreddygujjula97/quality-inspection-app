@@ -62,6 +62,34 @@ function fieldFailed(f, v) {
   if (f.type === "dropdown") return /wrong|missing|fail|reject/i.test(String(v || ""));
   return false;
 }
+/* Designer validation: plain-language issues, each optionally tied to a
+   check index so Publish can jump straight to the first problem. */
+function sheetIssues(sheet) {
+  const issues = [];
+  if (!sheet) return [{ message: "Check sheet not found" }];
+  if (!String(sheet.name || "").trim()) issues.push({ meta: "name", message: "Add a sheet name" });
+  if (!String(sheet.part || "").trim()) issues.push({ meta: "part", message: "Add the part number" });
+  if (!String(sheet.line || "").trim()) issues.push({ meta: "line", message: "Add the line" });
+  if (!String(sheet.station || "").trim()) issues.push({ meta: "station", message: "Add the station" });
+  const fields = sheet.fields || [];
+  if (!fields.length) issues.push({ message: "Add at least one check" });
+  fields.forEach((f, i) => {
+    const n = "Check " + (i + 1);
+    if (!String(f.label || "").trim()) issues.push({ field: i, message: n + ": add what should be checked" });
+    if (f.type === "numeric") {
+      const lo = f.lsl == null || f.lsl === "" ? null : Number(f.lsl);
+      const hi = f.usl == null || f.usl === "" ? null : Number(f.usl);
+      if (lo == null || isNaN(lo) || hi == null || isNaN(hi))
+        issues.push({ field: i, message: n + ": add Minimum (LSL) and Maximum (USL)" });
+      else if (lo > hi)
+        issues.push({ field: i, message: n + ": Minimum (LSL) is higher than Maximum (USL)" });
+    }
+    if (f.type === "dropdown" &&
+        (f.options || []).filter(o => String(o).trim()).length < 2)
+      issues.push({ field: i, message: n + ": add at least two answer choices" });
+  });
+  return issues;
+}
 function groupStats(list, keyFn) {
   const groups = {};
   list.forEach(i => {
@@ -410,6 +438,11 @@ async function syncQueue() {
 let view = "dashboard";
 let inspectState = null;   // {sheetId, shift, operator, answers, startedAt, timerId, lastResult}
 let designId = null;       // sheet being designed
+let designExpanded = null; // index of the one open check editor
+let designMetaOpen = false;
+let designPreview = false;
+let designConfirm = false;
+let designTemplates = false;
 let authView = false;
 let authMode = "login";    // login | signup
 let authError = "";
@@ -790,6 +823,77 @@ async function submitInspection() {
 }
 
 /* ---------- Check sheets + designer ---------- */
+const PLAIN_TYPES = { passfail: "Pass / Fail", numeric: "Take a measurement",
+  defect: "Count defects", dropdown: "Choose an answer",
+  checkbox: "Tick when done", text: "Write a note" };
+function makeField(type, label, extra) {
+  const f = { id: uid(), type, label: label || "", required: type !== "defect" && type !== "text" };
+  if (type === "dropdown") f.options = ["OK", "Not OK"];
+  if (type === "numeric") { f.lsl = null; f.usl = null; f.unit = ""; }
+  return Object.assign(f, extra || {});
+}
+function checkSummary(f) {
+  if (f.type === "numeric") {
+    const lo = f.lsl == null ? "?" : f.lsl, hi = f.usl == null ? "?" : f.usl;
+    return "Measurement " + lo + "–" + hi + (f.unit ? " " + f.unit : "");
+  }
+  if (f.type === "dropdown") return "Choose answer" +
+    ((f.options || []).filter(Boolean).length ? ": " + f.options.filter(Boolean).join(" / ") : "");
+  return PLAIN_TYPES[f.type] || f.type;
+}
+const CHECK_TEMPLATES = [
+  { key: "visual", name: "Visual", icon: "◉", desc: "Surface, coating, damage", fields: () => [
+    makeField("passfail", "Surface free of damage"), makeField("passfail", "No dents or scratches"),
+    makeField("passfail", "Coating / paint OK"), makeField("defect", "Count visual defects"),
+    makeField("text", "Note (optional)") ] },
+  { key: "weld", name: "Weld", icon: "✦", desc: "Welds, spatter, bead", fields: () => [
+    makeField("passfail", "Weld present at all locations"), makeField("passfail", "No cracks or porosity"),
+    makeField("passfail", "Spatter acceptable"), makeField("defect", "Count weld defects"),
+    makeField("numeric", "Weld bead size", { unit: "mm" }) ] },
+  { key: "dimensional", name: "Dimensional", icon: "↔", desc: "Measurements with limits", fields: () => [
+    makeField("numeric", "Hole position", { unit: "mm" }), makeField("numeric", "Hole diameter", { unit: "mm" }),
+    makeField("numeric", "Overall length", { unit: "mm" }), makeField("numeric", "Overall width", { unit: "mm" }),
+    makeField("passfail", "Free of burrs") ] },
+  { key: "torque", name: "Torque", icon: "⟳", desc: "Bolts and torque mark", fields: () => [
+    makeField("numeric", "Bolt torque", { unit: "Nm" }), makeField("passfail", "All bolts present"),
+    makeField("passfail", "Torque mark applied"), makeField("defect", "Count loose or missing bolts") ] },
+  { key: "label", name: "Label", icon: "▤", desc: "Part number and barcode", fields: () => [
+    makeField("passfail", "Label present"),
+    makeField("dropdown", "Part number on label", { options: ["Correct label", "Wrong label", "Label missing"] }),
+    makeField("passfail", "Barcode scans"), makeField("passfail", "Label readable") ] },
+  { key: "packaging", name: "Packaging", icon: "▦", desc: "Quantity and container", fields: () => [
+    makeField("dropdown", "Quantity in container", { options: ["Correct quantity", "Short", "Over"] }),
+    makeField("passfail", "Packaging undamaged"), makeField("passfail", "Dunnage correct"),
+    makeField("passfail", "Label on container"), makeField("defect", "Count damaged parts") ] }
+];
+function resetDesignerState() {
+  designExpanded = null; designMetaOpen = false;
+  designPreview = false; designConfirm = false; designTemplates = false;
+}
+function focusEl(id) {
+  requestAnimationFrame(() => { const el = document.getElementById(id);
+    if (el) { el.focus(); if (el.select) el.select(); } });
+}
+function scrollToCheck(i) {
+  requestAnimationFrame(() => { const el = document.getElementById("check-row-" + i);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" }); });
+}
+function refreshDesignerChrome(sheet) {
+  const issues = sheetIssues(sheet);
+  const st = document.getElementById("designStatus");
+  if (st) {
+    st.textContent = issues.length ? "⚠ Fix " + issues.length + (issues.length === 1 ? " issue" : " issues")
+      : "✓ All " + sheet.fields.length + " checks ready";
+    st.className = "design-status " + (issues.length ? "bad" : "good");
+  }
+  sheet.fields.forEach((f, i) => {
+    const sum = document.getElementById("check-summary-" + i);
+    if (sum) sum.textContent = checkSummary(f) + (f.required ? " · Required" : "");
+    const lab = document.getElementById("check-label-" + i);
+    if (lab) lab.textContent = f.label || "Untitled check";
+  });
+}
+
 function viewSheets() {
   if (designId) return viewDesigner();
   const items = DB.sheets.map(s => `
@@ -813,51 +917,186 @@ function viewSheets() {
 function viewDesigner() {
   const s = DB.sheets.find(x => x.id === designId);
   if (!s) { designId = null; return viewSheets(); }
-  const fieldEditors = s.fields.map((f, idx) => `
-    <div class="field-edit">
-      <div class="head"><span class="type-tag">${esc((FIELD_TYPES.find(t => t[0] === f.type) || [])[1] || f.type)}</span>
-        <span class="row narrow" style="flex:0 0 auto">
-          <button class="icon-btn" data-act="move" data-i="${idx}" data-d="-1" aria-label="Move up">↑</button>
-          <button class="icon-btn" data-act="move" data-i="${idx}" data-d="1" aria-label="Move down">↓</button>
-          <button class="icon-btn" data-act="del-field" data-i="${idx}" aria-label="Delete field">✕</button>
-        </span></div>
-      <label class="f">Label</label>
-      <input type="text" value="${esc(f.label)}" data-bind="label" data-i="${idx}">
-      <label class="f">Help text (optional)</label>
-      <input type="text" value="${esc(f.help || "")}" data-bind="help" data-i="${idx}">
-      ${f.type === "numeric" ? `<div class="row">
-        <div><label class="f">LSL (min)</label><input type="number" step="any" value="${f.lsl == null ? "" : f.lsl}" data-bind="lsl" data-i="${idx}"></div>
-        <div><label class="f">USL (max)</label><input type="number" step="any" value="${f.usl == null ? "" : f.usl}" data-bind="usl" data-i="${idx}"></div></div>` : ""}
-      ${f.type === "dropdown" ? `<label class="f">Options (one per line)</label>
-        <textarea data-bind="options" data-i="${idx}">${esc((f.options || []).join("\n"))}</textarea>` : ""}
-      <label class="switch" style="margin-top:10px"><input type="checkbox" data-bind="required" data-i="${idx}" ${f.required ? "checked" : ""}> Required</label>
-    </div>`).join("");
-  const preview = s.fields.map(f =>
-    `<div class="field"><div class="flabel">${esc(f.label)}${f.required ? ' <span class="req">*</span>' : ""}</div>
-     ${f.help ? `<div class="fhelp">${esc(f.help)}</div>` : ""}
-     <div class="muted small" style="margin-top:6px">${esc((FIELD_TYPES.find(t => t[0] === f.type) || [])[1] || f.type)}${f.type === "numeric" ? ` · spec ${f.lsl == null ? "—" : f.lsl} to ${f.usl == null ? "—" : f.usl}` : ""}${f.type === "dropdown" ? " · " + esc((f.options || []).join(" / ")) : ""}</div></div>`).join("");
-  return `<div class="design-grid">
-    <section class="card">
-      <div class="btn-row"><button class="btn small-btn" data-act="back-sheets">← All sheets</button>
-      <button class="btn small-btn" data-act="toggle-pub" data-id="${esc(s.id)}">${s.status === "published" ? "Unpublish" : "Publish"}</button></div>
-      <h2 style="margin-top:12px">Design check sheet</h2>
-      <label class="f">Sheet name</label><input type="text" value="${esc(s.name)}" data-meta="name">
-      <div class="row">
-        <div><label class="f">Part number</label><input type="text" value="${esc(s.part)}" data-meta="part"></div>
-        <div><label class="f">Line</label><input type="text" value="${esc(s.line)}" data-meta="line" list="orgLines">
+  const issues = sheetIssues(s);
+  const issueFields = new Set(issues.filter(x => x.field != null).map(x => x.field));
+  const metaSummary = [s.part, s.line, s.station].filter(x => String(x || "").trim()).join(" · ")
+    || "Add part, line and station";
+  const templateCards = `<div class="template-grid">${CHECK_TEMPLATES.map(t => `
+    <button class="template-card" data-act="apply-template" data-key="${t.key}">
+      <span class="template-icon" aria-hidden="true">${t.icon}</span>
+      <span class="template-name">${t.name}</span>
+      <span class="template-desc">${t.desc}</span></button>`).join("")}</div>`;
+
+  const rows = s.fields.map((f, idx) => {
+    const open = designExpanded === idx;
+    const bad = issueFields.has(idx);
+    let editor = "";
+    if (open) {
+      let essentials = "";
+      if (f.type === "numeric") essentials = `
+        <div class="row">
+          <div><label class="f">Minimum (LSL)</label>
+            <input type="number" inputmode="decimal" step="any" placeholder="e.g. 15.90"
+              value="${f.lsl == null ? "" : f.lsl}" data-bind="lsl" data-i="${idx}"></div>
+          <div><label class="f">Maximum (USL)</label>
+            <input type="number" inputmode="decimal" step="any" placeholder="e.g. 16.10"
+              value="${f.usl == null ? "" : f.usl}" data-bind="usl" data-i="${idx}"></div>
+          <div class="unit-box"><label class="f">Unit</label>
+            <input type="text" placeholder="mm" value="${esc(f.unit || "")}" data-bind="unit" data-i="${idx}"></div>
+        </div>
+        ${bad ? `<div class="field-issue">Add both limits. Minimum must be lower than Maximum.</div>` : ""}`;
+      else if (f.type === "dropdown") essentials = `
+        <label class="f">Answer choices</label>
+        ${(f.options || []).map((o, j) => `<div class="answer-row">
+          <input type="text" value="${esc(o)}" placeholder="Answer ${j + 1}"
+            data-option="${j}" data-i="${idx}" aria-label="Answer ${j + 1}">
+          <button class="icon-btn" data-act="del-answer" data-i="${idx}" data-j="${j}"
+            aria-label="Remove answer ${j + 1}">✕</button></div>`).join("")}
+        <button class="btn small-btn" data-act="add-answer" data-i="${idx}">+ Add answer</button>
+        ${bad ? `<div class="field-issue">Add at least two answer choices.</div>` : ""}`;
+      else if (f.type === "defect") essentials =
+        `<p class="muted small">Inspector taps + for each defect found. Any count above zero fails the part.</p>`;
+      else if (f.type === "passfail") essentials =
+        `<p class="muted small">Inspector taps PASS or FAIL. Big glove-friendly buttons.</p>`;
+      editor = `<div class="check-editor">
+        <label class="f" for="check-label-input-${idx}">What should be checked?</label>
+        <input id="check-label-input-${idx}" type="text" value="${esc(f.label)}"
+          placeholder="e.g. Weld appearance OK" data-bind="label" data-i="${idx}">
+        <label class="f">How should they answer?</label>
+        <select data-type-change="${idx}">${FIELD_TYPES.map(t =>
+          `<option value="${t[0]}" ${t[0] === f.type ? "selected" : ""}>${PLAIN_TYPES[t[0]] || t[1]}</option>`).join("")}</select>
+        ${essentials}
+        <details class="design-details" ${f.help ? "open" : ""}>
+          <summary>Instructions for inspector (optional)</summary>
+          <input type="text" value="${esc(f.help || "")}" data-bind="help" data-i="${idx}"
+            placeholder="e.g. No cracks, spatter, or missed welds">
+        </details>
+        <details class="design-details">
+          <summary>More options</summary>
+          <label class="switch"><input type="checkbox" data-bind="required" data-i="${idx}"
+            ${f.required ? "checked" : ""}> Required check</label>
+          <div class="editor-actions">
+            <button class="btn small-btn" data-act="move" data-i="${idx}" data-d="-1"
+              ${idx === 0 ? "disabled" : ""} aria-label="Move check up">↑ Move up</button>
+            <button class="btn small-btn" data-act="move" data-i="${idx}" data-d="1"
+              ${idx === s.fields.length - 1 ? "disabled" : ""} aria-label="Move check down">↓ Move down</button>
+            <button class="btn small-btn" data-act="dup-field" data-i="${idx}">Duplicate check</button>
+            <button class="btn small-btn danger" data-act="del-field" data-i="${idx}">Remove check</button>
+          </div>
+        </details>
+        <button class="btn primary done-btn" data-act="collapse-check">Done</button>
+      </div>`;
+    }
+    return `<div class="check-row ${open ? "open" : ""} ${bad ? "has-issue" : ""}" id="check-row-${idx}">
+      <button class="check-head" data-act="toggle-check" data-i="${idx}"
+        aria-expanded="${open}" aria-label="Edit check ${idx + 1}: ${esc(f.label || "untitled")}">
+        <span class="check-num">${idx + 1}</span>
+        <span class="check-main">
+          <span class="check-label" id="check-label-${idx}">${esc(f.label || "Untitled check")}</span>
+          <span class="check-summary" id="check-summary-${idx}">${esc(checkSummary(f))}${f.required ? " · Required" : ""}</span>
+        </span>
+        ${bad ? `<span class="issue-dot" aria-label="Needs fixing">⚠</span>` : ""}
+        <span class="check-chevron" aria-hidden="true">${open ? "▾" : "›"}</span>
+      </button>${editor}</div>`;
+  }).join("");
+
+  const previewFields = s.fields.map(f => {
+    let body = "";
+    if (f.type === "passfail") body = `<div class="pf"><button class="pass" disabled>✓ PASS</button><button class="fail" disabled>✕ FAIL</button></div>`;
+    else if (f.type === "defect") body = `<div class="counter"><button disabled>−</button><div class="count">0</div><button class="plus" disabled>+</button><span class="muted">defects</span></div>`;
+    else if (f.type === "numeric") body = `<div class="numwrap"><input type="number" placeholder="Enter value" disabled>
+      <div class="spec">${f.lsl == null ? "—" : f.lsl} to ${f.usl == null ? "—" : f.usl}${f.unit ? " " + esc(f.unit) : ""}<br>spec</div></div>`;
+    else if (f.type === "dropdown") body = `<div class="choices">${(f.options || []).filter(Boolean).map(o => `<button disabled>${esc(o)}</button>`).join("")}</div>`;
+    else if (f.type === "checkbox") body = `<label class="bigcheck"><input type="checkbox" disabled><span>Done</span></label>`;
+    else body = `<input type="text" placeholder="Type note" disabled>`;
+    return `<div class="field"><div class="flabel">${esc(f.label || "Untitled check")}${f.required ? ' <span class="req">*</span>' : ""}</div>
+      ${f.help ? `<div class="fhelp">${esc(f.help)}</div>` : ""}${body}</div>`;
+  }).join("");
+
+  return `<div class="designer">
+    <section class="card design-head-card">
+      <div class="design-top">
+        <button class="btn small-btn" data-act="back-sheets">← All sheets</button>
+        <span class="draft-saved">✓ Draft saved</span>
+        <span class="pill ${s.status === "published" ? "pub" : "draft"}">${esc(s.status)}</span>
+        ${s.status === "published" ? `<button class="btn small-btn" data-act="toggle-pub" data-id="${esc(s.id)}">Unpublish</button>` : ""}
+      </div>
+      <label class="sr-only" for="sheetName">Sheet name</label>
+      <input id="sheetName" class="sheet-name-input" type="text" value="${esc(s.name)}"
+        placeholder="Sheet name" data-meta="name">
+      <button class="meta-summary" data-act="toggle-meta" aria-expanded="${designMetaOpen}">
+        <span>${esc(metaSummary)}</span><span aria-hidden="true">${designMetaOpen ? "▾" : "›"}</span></button>
+      ${designMetaOpen ? `<div class="meta-fields">
+        <div><label class="f">Part number</label><input type="text" value="${esc(s.part)}" data-meta="part" placeholder="e.g. SA-1042"></div>
+        <div><label class="f">Line</label><input type="text" value="${esc(s.line)}" data-meta="line" list="orgLines" placeholder="e.g. Line 3">
           <datalist id="orgLines">${(DB.org.lines || []).map(l => `<option value="${esc(l)}">`).join("")}</datalist></div>
-        <div><label class="f">Station</label><input type="text" value="${esc(s.station || "")}" data-meta="station"></div>
-      </div>
-      <h3>Checks (${s.fields.length})</h3>
-      ${fieldEditors || `<div class="empty">No checks yet. Add one below.</div>`}
-      <label class="f" for="newType">Add check</label>
-      <div class="row">
-        <select id="newType">${FIELD_TYPES.map(t => `<option value="${t[0]}">${t[1]}</option>`).join("")}</select>
-        <button class="btn primary narrow" data-act="add-field">+ ADD</button>
-      </div>
-      <p class="muted small">Changes save automatically${LIVE ? " and sync to your organization" : " on this device"}. Publish when ready for inspectors.</p>
+        <div><label class="f">Station</label><input type="text" value="${esc(s.station || "")}" data-meta="station" placeholder="e.g. Final QC"></div>
+      </div>` : ""}
     </section>
-    <section class="card"><h2>Live preview</h2><p class="muted small">What the inspector sees, in order.</p>${preview || `<div class="empty">Add a check to preview.</div>`}</section>
+
+    ${!s.fields.length ? `<section class="card">
+      <h2>Start with a template</h2>
+      <p class="muted">Tap one and the checks load ready to edit. Or start from scratch below.</p>
+      ${templateCards}
+      <button class="btn" style="width:100%;margin-top:12px" data-act="start-scratch">Start from scratch</button>
+    </section>` : `<section class="card check-list-card">
+      <div class="check-list-head"><h2>Checks (${s.fields.length})</h2>
+        <button class="btn small-btn" data-act="toggle-templates" aria-expanded="${designTemplates}">Add from template</button></div>
+      ${designTemplates ? templateCards : ""}
+      <div class="check-list">${rows}</div>
+    </section>`}
+
+    <section class="card quick-add-card">
+      <label class="f" for="quickCheck" style="margin-top:0">Add check</label>
+      <div class="quick-add">
+        <input id="quickCheck" type="text" placeholder="Type your next check..."
+          autocomplete="off" enterkeyhint="done">
+        <button class="btn primary" data-act="quick-add">Add</button>
+      </div>
+      <div class="quick-chips" aria-label="Add a different kind of check">
+        <button data-act="quick-type" data-type="numeric">Measure</button>
+        <button data-act="quick-type" data-type="defect">Count</button>
+        <button data-act="quick-type" data-type="dropdown">Choice</button>
+        <button data-act="quick-type" data-type="text">Note</button>
+      </div>
+      <p class="muted small">Typing and tapping Add creates a Pass / Fail check. Changes save automatically${LIVE ? " and sync to your organization" : " on this device"}.</p>
+    </section>
+
+    <div class="submit-bar design-bar">
+      <div id="designStatus" class="design-status ${issues.length ? "bad" : "good"}">${
+        issues.length ? "⚠ Fix " + issues.length + (issues.length === 1 ? " issue" : " issues")
+                      : "✓ All " + s.fields.length + " checks ready"}</div>
+      <div class="design-bar-btns">
+        <button class="btn" data-act="toggle-preview">Preview</button>
+        <button class="btn primary" data-act="publish-sheet">${s.status === "published" ? "Publish update" : "Publish sheet"}</button>
+      </div>
+    </div>
+
+    ${designPreview ? `<div class="design-modal" role="dialog" aria-modal="true" aria-label="Inspector preview">
+      <div class="design-modal-card">
+        <div class="design-modal-head"><div><h2>Inspector preview</h2>
+          <div class="muted small">${esc(s.name)} · ${esc(metaSummary)}</div></div>
+          <button class="icon-btn" data-act="toggle-preview" aria-label="Close preview">✕</button></div>
+        ${previewFields || `<div class="empty">Add a check to preview.</div>`}
+        <button class="btn primary" style="width:100%" data-act="toggle-preview">Done</button>
+      </div></div>` : ""}
+
+    ${designConfirm ? `<div class="design-modal" role="dialog" aria-modal="true" aria-label="Publish check sheet">
+      <div class="design-modal-card">
+        <h2>Publish this sheet?</h2>
+        <p class="muted">Inspectors will see it in Inspect right away.</p>
+        <dl class="confirm-list">
+          <div><dt>Sheet</dt><dd>${esc(s.name)}</dd></div>
+          <div><dt>Part</dt><dd>${esc(s.part)}</dd></div>
+          <div><dt>Line</dt><dd>${esc(s.line)}</dd></div>
+          <div><dt>Station</dt><dd>${esc(s.station)}</dd></div>
+          <div><dt>Checks</dt><dd>${s.fields.length}</dd></div>
+        </dl>
+        <div class="btn-row">
+          <button class="btn" data-act="cancel-publish">Keep editing</button>
+          <button class="btn primary" data-act="confirm-publish">Publish sheet</button>
+        </div>
+      </div></div>` : ""}
   </div>`;
 }
 
@@ -1228,12 +1467,12 @@ if (inBrowser) {
     else if (act === "new-sheet") {
       const s = { id: LIVE ? uuid() : uid(), name: "New check sheet", part: "", line: (DB.org.lines || [])[0] || "", station: "",
         status: "draft", version: 1,
-        fields: [{ id: uid(), type: "passfail", label: "Visual check OK", required: true }] };
-      DB.sheets.unshift(s); save(); designId = s.id;
+        fields: [] };
+      DB.sheets.unshift(s); save(); designId = s.id; resetDesignerState();
       logAudit("sheet_created", s.name); syncSheet(s); render();
     }
-    else if (act === "design") { designId = b.dataset.id; render(); window.scrollTo(0, 0); }
-    else if (act === "back-sheets") { designId = null; render(); }
+    else if (act === "design") { designId = b.dataset.id; resetDesignerState(); render(); window.scrollTo(0, 0); }
+    else if (act === "back-sheets") { designId = null; resetDesignerState(); render(); }
     else if (act === "toggle-pub") {
       const s = DB.sheets.find(x => x.id === b.dataset.id);
       s.status = s.status === "published" ? "draft" : "published";
@@ -1264,6 +1503,85 @@ if (inBrowser) {
       }
       render();
     }
+    else if (act === "toggle-meta") { designMetaOpen = !designMetaOpen; render(); }
+    else if (act === "toggle-templates") { designTemplates = !designTemplates; render(); }
+    else if (act === "start-scratch") { focusEl("quickCheck"); }
+    else if (act === "apply-template" && sheet) {
+      const t = CHECK_TEMPLATES.find(x => x.key === b.dataset.key);
+      if (!t) return;
+      const startAt = sheet.fields.length;
+      sheet.fields.push(...t.fields());
+      if (!sheet.name || sheet.name === "New check sheet")
+        sheet.name = t.name + " inspection" + (sheet.part ? " — " + sheet.part : "");
+      delete sheet.sample; designTemplates = false;
+      const firstBad = sheetIssues(sheet).find(x => x.field != null && x.field >= startAt);
+      designExpanded = firstBad ? firstBad.field : null;
+      save(); scheduleSheetSync(sheet); render();
+      toast(t.name + " checks added");
+      if (firstBad) scrollToCheck(firstBad.field);
+    }
+    else if (act === "toggle-check" && sheet) {
+      const i = Number(b.dataset.i);
+      designExpanded = designExpanded === i ? null : i;
+      render();
+      if (designExpanded != null) focusEl("check-label-input-" + i);
+    }
+    else if (act === "collapse-check") { designExpanded = null; render(); }
+    else if (act === "quick-add" && sheet) {
+      const input = document.getElementById("quickCheck");
+      const label = input ? input.value.trim() : "";
+      if (!label) { toast("Type the check first"); focusEl("quickCheck"); return; }
+      sheet.fields.push(makeField("passfail", label));
+      delete sheet.sample; designExpanded = null;
+      save(); scheduleSheetSync(sheet); render(); focusEl("quickCheck");
+    }
+    else if (act === "quick-type" && sheet) {
+      const input = document.getElementById("quickCheck");
+      const typed = input ? input.value.trim() : "";
+      const defaults = { numeric: "Measurement", defect: "Count defects",
+        dropdown: "Choose an answer", text: "Note" };
+      sheet.fields.push(makeField(b.dataset.type, typed || defaults[b.dataset.type] || "New check"));
+      delete sheet.sample; designExpanded = sheet.fields.length - 1;
+      save(); scheduleSheetSync(sheet); render();
+      focusEl("check-label-input-" + designExpanded); scrollToCheck(designExpanded);
+    }
+    else if (act === "dup-field" && sheet) {
+      const i = Number(b.dataset.i);
+      const copy = JSON.parse(JSON.stringify(sheet.fields[i])); copy.id = uid();
+      sheet.fields.splice(i + 1, 0, copy); designExpanded = i + 1;
+      delete sheet.sample; save(); scheduleSheetSync(sheet); render(); scrollToCheck(i + 1);
+    }
+    else if (act === "add-answer" && sheet) {
+      const f = sheet.fields[Number(b.dataset.i)];
+      f.options = f.options || []; f.options.push("");
+      delete sheet.sample; save(); scheduleSheetSync(sheet); render();
+    }
+    else if (act === "del-answer" && sheet) {
+      const f = sheet.fields[Number(b.dataset.i)];
+      (f.options || []).splice(Number(b.dataset.j), 1);
+      delete sheet.sample; save(); scheduleSheetSync(sheet); render();
+    }
+    else if (act === "toggle-preview") { designPreview = !designPreview; render(); }
+    else if (act === "publish-sheet" && sheet) {
+      const issues = sheetIssues(sheet);
+      if (issues.length) {
+        const first = issues[0];
+        if (first.meta) { designMetaOpen = true; render(); window.scrollTo(0, 0); }
+        else if (first.field != null) { designExpanded = first.field; render(); scrollToCheck(first.field); }
+        else { render(); focusEl("quickCheck"); }
+        toast(first.message);
+        return;
+      }
+      designConfirm = true; render();
+    }
+    else if (act === "cancel-publish") { designConfirm = false; render(); }
+    else if (act === "confirm-publish" && sheet) {
+      if (sheetIssues(sheet).length) { designConfirm = false; render(); return; }
+      sheet.status = "published"; sheet.version = (sheet.version || 1) + 1;
+      delete sheet.sample; designConfirm = false;
+      save(); logAudit("sheet_published", sheet.name + " v" + sheet.version);
+      syncSheet(sheet); toast(sheet.name + " published"); render();
+    }
     else if (act === "add-field" && sheet) {
       const type = document.getElementById("newType").value;
       const f = { id: uid(), type, label: "New check", required: true };
@@ -1272,13 +1590,15 @@ if (inBrowser) {
       sheet.fields.push(f); delete sheet.sample; save(); scheduleSheetSync(sheet); render();
     }
     else if (act === "del-field" && sheet) {
-      sheet.fields.splice(Number(b.dataset.i), 1); save(); scheduleSheetSync(sheet); render();
+      sheet.fields.splice(Number(b.dataset.i), 1); designExpanded = null;
+      delete sheet.sample; save(); scheduleSheetSync(sheet); render(); toast("Check removed");
     }
     else if (act === "move" && sheet) {
       const i = Number(b.dataset.i), j = i + Number(b.dataset.d);
       if (j < 0 || j >= sheet.fields.length) return;
       [sheet.fields[i], sheet.fields[j]] = [sheet.fields[j], sheet.fields[i]];
-      save(); scheduleSheetSync(sheet); render();
+      if (designExpanded === i) designExpanded = j;
+      delete sheet.sample; save(); scheduleSheetSync(sheet); render(); scrollToCheck(j);
     }
     else if (act === "csv") exportCsv();
     else if (act === "clear-filters") {
@@ -1383,7 +1703,18 @@ if (inBrowser) {
     const sheet = designId ? DB.sheets.find(s => s.id === designId) : null;
     if (sheet && el.dataset.meta) {
       sheet[el.dataset.meta] = el.value; delete sheet.sample;
-      save(); scheduleSheetSync(sheet); return;
+      if (el.dataset.meta === "part" && el.value.trim() &&
+          (!sheet.name || sheet.name === "New check sheet")) {
+        sheet.name = el.value.trim() + " inspection";
+        const nameEl = document.getElementById("sheetName");
+        if (nameEl) nameEl.value = sheet.name;
+      }
+      save(); scheduleSheetSync(sheet); refreshDesignerChrome(sheet); return;
+    }
+    if (sheet && el.dataset.option != null) {
+      const f = sheet.fields[Number(el.dataset.i)];
+      if (f) { f.options = f.options || []; f.options[Number(el.dataset.option)] = el.value; }
+      delete sheet.sample; save(); scheduleSheetSync(sheet); refreshDesignerChrome(sheet); return;
     }
     if (sheet && el.dataset.bind) {
       const f = sheet.fields[Number(el.dataset.i)];
@@ -1393,7 +1724,7 @@ if (inBrowser) {
       else if (k === "options") f.options = el.value.split("\n").map(x => x.trim()).filter(Boolean);
       else f[k] = el.value;
       delete sheet.sample;
-      save(); scheduleSheetSync(sheet);
+      save(); scheduleSheetSync(sheet); refreshDesignerChrome(sheet);
     }
   });
   document.addEventListener("change", e => {
@@ -1412,12 +1743,30 @@ if (inBrowser) {
       }
       return;
     }
-    if (designId && el.dataset.bind) render(); // refresh preview after editing a field
+    const sheet2 = designId ? DB.sheets.find(s => s.id === designId) : null;
+    if (sheet2 && el.dataset.typeChange != null) {
+      const f = sheet2.fields[Number(el.dataset.typeChange)];
+      if (f) {
+        f.type = el.value;
+        if (f.type === "numeric") { if (f.lsl === undefined) f.lsl = null;
+          if (f.usl === undefined) f.usl = null; if (f.unit === undefined) f.unit = ""; }
+        if (f.type === "dropdown" && !(f.options || []).length) f.options = ["OK", "Not OK"];
+        delete sheet2.sample; save(); scheduleSheetSync(sheet2); render();
+      }
+      return;
+    }
+    if (designId && el.dataset.bind) render(); // refresh after editing a field
   });
   /* Shop-floor keyboard shortcuts: P pass, F fail (next unanswered
      pass/fail), Enter submit & next when required checks are complete.
      Ignored while typing in any input/textarea/select. */
   document.addEventListener("keydown", e => {
+    if (e.key === "Enter" && e.target && e.target.id === "quickCheck") {
+      e.preventDefault();
+      const add = document.querySelector('[data-act="quick-add"]');
+      if (add) add.click();
+      return;
+    }
     if (view !== "inspect" || !inspectState || e.metaKey || e.ctrlKey || e.altKey) return;
     const t = e.target;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
@@ -1472,5 +1821,5 @@ if (inBrowser) {
 /* Node export for tests/logic.test.js (ignored in the browser). */
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { PERMS, ROLES, canFor, statsFor, fieldDone, fieldFailed,
-    groupStats, trendByDay, pareto, enqueue, dequeue, esc, todayKey, isUuid };
+    groupStats, trendByDay, pareto, enqueue, dequeue, esc, todayKey, isUuid, sheetIssues };
 }
