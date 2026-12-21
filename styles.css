@@ -706,3 +706,168 @@ body.auth-mode .bottom-nav,body.auth-mode .more-sheet{display:none!important}
 
 .start-scratch-btn{margin-top:12px}
 .quick-label{margin-top:0}
+
+/* ---------- Motion system: smooth, native, premium ----------
+   Transform/opacity only. 150–320ms, native ease-out. Animations run on
+   real screen changes and the exact tapped control — never on every
+   re-render — so rapid PASS/FAIL tapping stays instant. */
+:root{
+  --ease:cubic-bezier(.22,.9,.28,1);
+  --ease-spring:cubic-bezier(.34,1.4,.4,1);
+  --dur-fast:150ms; --dur:220ms; --dur-slow:320ms;
+}
+/* View transitions animate children, not .app itself, so fixed/sticky
+   descendants (modals, submit bar) keep correct positioning. */
+.app{animation:none}
+.app.view-enter-fwd>*:not(.design-modal),
+.app.view-enter-back>*:not(.design-modal),
+.app.view-enter-fade>*:not(.design-modal){
+  animation:viewChildIn var(--dur-slow) var(--ease) both}
+.app.view-enter-fwd>*:not(.design-modal){--enter-x:18px}
+.app.view-enter-back>*:not(.design-modal){--enter-x:-18px}
+.app.view-enter-fade>*:not(.design-modal){--enter-x:0px}
+@keyframes viewChildIn{
+  from{opacity:0;transform:translate3d(var(--enter-x,0),8px,0) scale(.995)}
+  to{opacity:1;transform:none}}
+.app[class*="view-enter"]>*:nth-child(2){animation-delay:35ms}
+.app[class*="view-enter"]>*:nth-child(3){animation-delay:70ms}
+.app[class*="view-enter"]>*:nth-child(4){animation-delay:105ms}
+.app[class*="view-enter"]>*:nth-child(5){animation-delay:140ms}
+.app[class*="view-enter"]>*:nth-child(n+6){animation-delay:160ms}
+/* Auth hero/card cascade on arrival */
+.app[class*="view-enter"] .auth-hero{animation:viewChildIn var(--dur-slow) var(--ease) both}
+.app[class*="view-enter"] .auth-wrap .card{animation:viewChildIn var(--dur-slow) var(--ease) 60ms both}
+/* List stagger — only while entering a screen, capped */
+.app[class*="view-enter"] :is(.kpi,.sheet-item,.pick-card,.check-row,
+  .template-card,.master-row,.audit-row,.plan,.summary-strip>div){
+  animation:itemIn 300ms var(--ease) both}
+.app[class*="view-enter"] :is(.kpi,.sheet-item,.pick-card,.check-row,
+  .template-card,.master-row,.audit-row,.plan):nth-child(2){animation-delay:40ms}
+.app[class*="view-enter"] :is(.kpi,.sheet-item,.pick-card,.check-row,
+  .template-card,.master-row,.audit-row,.plan):nth-child(3){animation-delay:80ms}
+.app[class*="view-enter"] :is(.kpi,.sheet-item,.pick-card,.check-row,
+  .template-card,.master-row,.audit-row,.plan):nth-child(4){animation-delay:120ms}
+.app[class*="view-enter"] :is(.kpi,.sheet-item,.pick-card,.check-row,
+  .template-card,.master-row,.audit-row,.plan):nth-child(n+5){animation-delay:150ms}
+@keyframes itemIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+/* Bars grow from the left on arrival; progress width tweened in JS */
+.app[class*="view-enter"] .bar>div{transform-origin:left center;
+  animation:barGrow 520ms var(--ease) 120ms both}
+@keyframes barGrow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.progress>div{transition:none;will-change:width}
+
+/* Micro-interactions */
+button{transition:transform var(--dur-fast) var(--ease),
+  background-color 180ms ease,border-color 180ms ease,
+  box-shadow 180ms ease,color 180ms ease,opacity 180ms ease}
+button:active{transform:scale(.97)}
+button:disabled:active{transform:none}
+.pf button:active{transform:scale(.965)}
+.pick-card,.sheet-item,.template-card,.kpi,.plan,.check-row{
+  transition:border-color 180ms ease,box-shadow 220ms ease,background-color 180ms ease}
+@media(hover:hover){
+  .template-card:hover,.pick-card:hover{transform:translateY(-1px);box-shadow:var(--shadow-md)}
+  .template-card,.pick-card{transition:transform 200ms var(--ease),
+    border-color 180ms ease,box-shadow 220ms ease,background-color 180ms ease}
+}
+.just-set{animation:selPop 220ms var(--ease-spring)}
+@keyframes selPop{0%{transform:scale(.94)}55%{transform:scale(1.035)}100%{transform:scale(1)}}
+.pick-check{transition:background-color 180ms ease,border-color 180ms ease}
+.pick-card.sel .pick-check{animation:selPop 240ms var(--ease-spring)}
+.count.count-up{animation:tickUp 220ms var(--ease)}
+.count.count-down{animation:tickDown 220ms var(--ease)}
+@keyframes tickUp{0%{transform:translateY(10px) scale(.92);opacity:.4}
+  100%{transform:none;opacity:1}}
+@keyframes tickDown{0%{transform:translateY(-10px) scale(.92);opacity:.4}
+  100%{transform:none;opacity:1}}
+.result-banner.just-in{animation:bannerIn 320ms var(--ease-spring)}
+@keyframes bannerIn{from{opacity:0;transform:translateY(-10px) scale(.97)}
+  to{opacity:1;transform:none}}
+.field{transition:border-color 200ms ease,box-shadow 200ms ease,background-color 200ms ease}
+.spec{transition:background-color 200ms ease,color 200ms ease}
+.bigcheck input,.switch input{transition:transform var(--dur-fast) var(--ease)}
+.bigcheck input:active,.switch input:active{transform:scale(.9)}
+.checklist .box{transition:background-color 220ms ease,border-color 220ms ease}
+.checklist li.done .box{animation:selPop 260ms var(--ease-spring)}
+
+/* Segmented controls + nav */
+.auth-tabs{position:relative}
+.auth-tabs button{transition:color 180ms ease,background-color 180ms ease,
+  box-shadow 180ms ease,transform var(--dur-fast) var(--ease)}
+.auth-tabs button.active{animation:selPop 220ms var(--ease)}
+.chip{transition:transform var(--dur-fast) var(--ease),background-color 180ms ease,
+  border-color 180ms ease,color 180ms ease,box-shadow 180ms ease}
+.tab{transition:color 180ms ease,background-color 180ms ease,box-shadow 180ms ease,
+  transform var(--dur-fast) var(--ease)}
+.bottom-nav button{transition:color 180ms ease,background-color 180ms ease,
+  transform var(--dur-fast) var(--ease)}
+.bottom-nav button .ic{transition:transform 220ms var(--ease-spring)}
+.bottom-nav button.active .ic{transform:scale(1.12) translateY(-1px)}
+.nav-pop .ic,.tab.nav-pop{animation:navPop 260ms var(--ease-spring)}
+@keyframes navPop{0%{transform:scale(.85)}60%{transform:scale(1.15)}100%{transform:scale(1)}}
+.bottom-nav button.active.nav-pop .ic{animation:navPop 260ms var(--ease-spring)}
+
+/* Sheets, modals, banner: slide + backdrop fade, animated close */
+.design-modal{animation:backdropIn 220ms ease both}
+.design-modal-card{animation:sheetUp 300ms var(--ease) both;will-change:transform}
+.design-modal.closing{animation:backdropOut 190ms ease both}
+.design-modal.closing .design-modal-card{animation:sheetDown 190ms var(--ease) both}
+.modal-backdrop{animation:backdropIn 220ms ease both}
+.modal-backdrop.closing{animation:backdropOut 190ms ease both}
+.modal{animation:sheetUp 300ms var(--ease) both;will-change:transform}
+.modal-backdrop.closing .modal{animation:sheetDown 190ms var(--ease) both}
+.more-sheet{animation:sheetUp 300ms var(--ease) both;will-change:transform}
+.more-sheet.closing{animation:sheetDown 190ms var(--ease) both}
+.install-banner{animation:bannerDrop 320ms var(--ease) both;will-change:transform}
+.install-banner.closing{animation:bannerLift 190ms var(--ease) both}
+@keyframes backdropIn{from{opacity:0}to{opacity:1}}
+@keyframes backdropOut{from{opacity:1}to{opacity:0}}
+@keyframes sheetDown{from{transform:none;opacity:1}
+  to{transform:translateY(44px);opacity:0}}
+@keyframes bannerDrop{from{opacity:0;transform:translateY(-18px) scale(.98)}
+  to{opacity:1;transform:none}}
+@keyframes bannerLift{from{opacity:1;transform:none}
+  to{opacity:0;transform:translateY(-14px) scale(.98)}}
+@media(min-width:761px){
+  .modal,.design-modal-card{animation-name:modalIn}
+  .modal-backdrop.closing .modal,
+  .design-modal.closing .design-modal-card{animation-name:modalOut}
+  @keyframes modalIn{from{opacity:0;transform:translateY(14px) scale(.97)}
+    to{opacity:1;transform:none}}
+  @keyframes modalOut{from{opacity:1;transform:none}
+    to{opacity:0;transform:translateY(10px) scale(.97)}}
+}
+
+/* Designer expand/collapse + details */
+.check-editor{animation:editorIn 240ms var(--ease) both;transform-origin:top center}
+.check-editor.closing{animation:editorOut 150ms ease both}
+@keyframes editorIn{from{opacity:0;transform:translateY(-8px)}
+  to{opacity:1;transform:none}}
+@keyframes editorOut{from{opacity:1;transform:none}
+  to{opacity:0;transform:translateY(-6px)}}
+.check-chevron{transition:transform 220ms var(--ease);display:inline-block}
+.meta-fields,.template-grid{animation:editorIn 240ms var(--ease) both}
+.design-details summary{list-style:none}
+.design-details summary::-webkit-details-marker{display:none}
+.design-details summary::after{content:"›";margin-left:auto;font-size:20px;
+  color:var(--faint);transition:transform 220ms var(--ease)}
+.design-details[open] summary::after{transform:rotate(90deg)}
+.design-details[open]>:not(summary){animation:editorIn 220ms var(--ease) both}
+
+/* Inputs, sticky bars, toast */
+input,select,textarea{transition:border-color 180ms ease,box-shadow 200ms ease,
+  background-color 180ms ease}
+.topbar{transition:box-shadow 240ms ease,background-color 240ms ease}
+body.scrolled .topbar{box-shadow:0 6px 24px rgba(20,16,46,.10)}
+.submit-bar{transition:box-shadow 240ms ease}
+.toast{transition:opacity 220ms ease,transform 260ms var(--ease);will-change:transform,opacity}
+.error-box,.ok-box,.field-issue,.notice{animation:editorIn 240ms var(--ease) both}
+
+/* Reduced motion: no non-essential animation anywhere */
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{
+    animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important;scroll-behavior:auto!important}
+  html{scroll-behavior:auto}
+  button:active,.pf button:active{transform:none}
+}

@@ -520,6 +520,31 @@ let showPassword = false;
 let reportFilter = { from: "", to: "", line: "", shift: "", result: "", range: "all" };
 let inspectPick = { sheetId: null, shift: null, operator: null };
 let sheetSearch = "";
+/* Motion state: animate only on real screen changes / the exact tap,
+   never on every re-render, so rapid inspection tapping stays instant. */
+let lastScreenKey = null, lastTabIndex = 0;
+let justAnswered = null;   // {id, kind: "pf"|"choice"|"count-up"|"count-down"}
+let justSubmitted = false, justPicked = null, prevProgressPct = null;
+const reducedMotion = () => inBrowser &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const scrollBehavior = () => reducedMotion() ? "auto" : "smooth";
+function hideWithMotion(el) {
+  if (!el || el.hidden) return;
+  if (reducedMotion()) { el.hidden = true; return; }
+  el.classList.add("closing");
+  setTimeout(() => { el.hidden = true; el.classList.remove("closing"); }, 190);
+}
+function showWithMotion(el) {
+  if (!el) return;
+  el.classList.remove("closing"); el.hidden = false;
+}
+let designModalClosing = false;
+function closeDesignModal(done) {
+  const m = document.querySelector(".design-modal");
+  if (!m || reducedMotion() || designModalClosing) { if (!designModalClosing) done(); return; }
+  designModalClosing = true; m.classList.add("closing");
+  setTimeout(() => { designModalClosing = false; done(); }, 190);
+}
 const cap = r => r ? r[0].toUpperCase() + r.slice(1) : r;
 
 const inBrowser = typeof document !== "undefined";
@@ -544,7 +569,12 @@ const VIEW_LABELS = { dashboard: "Dashboard", inspect: "Inspect", sheets: "Check
 function toast(msg) {
   if (!inBrowser) return;
   const t = document.getElementById("toast");
+  const wasShown = t.classList.contains("show");
   t.textContent = msg; t.classList.add("show");
+  if (wasShown && !reducedMotion() && t.animate)
+    t.animate([{ transform: "translateX(-50%) scale(.96)" },
+               { transform: "translateX(-50%) scale(1)" }],
+              { duration: 180, easing: "cubic-bezier(.22,.9,.28,1)" });
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3000);
 }
 function renderHeader() {
@@ -605,7 +635,7 @@ function onboardingSteps() {
 /* ---------- Auth view ---------- */
 function viewAuth() {
   const liveFields = LIVE ? `
-    <div class="auth-tabs" role="tablist">
+    <div class="auth-tabs" role="tablist" data-mode="${authMode}">
       <button class="${authMode === "login" ? "active" : ""}" data-act="auth-mode" data-mode="login">Log in</button>
       <button class="${authMode === "signup" ? "active" : ""}" data-act="auth-mode" data-mode="signup">Create plant account</button>
     </div>
@@ -826,17 +856,17 @@ function viewInspect() {
       ${DB.queue.length ? `<div class="notice">⏳ ${DB.queue.length} queued offline — auto-sync on reconnect.</div>` : ""}
       <div class="f-label">1 · Check sheet</div>
       <div class="pick-list">${sheets.map(sh => `
-        <button class="pick-card ${inspectPick.sheetId === sh.id ? "sel" : ""}" data-act="pick-sheet" data-id="${esc(sh.id)}" aria-pressed="${inspectPick.sheetId === sh.id}">
+        <button class="pick-card ${inspectPick.sheetId === sh.id ? "sel" : ""}${justPicked === "sheet:" + sh.id ? " just-set" : ""}" data-act="pick-sheet" data-id="${esc(sh.id)}" aria-pressed="${inspectPick.sheetId === sh.id}">
           <span class="pick-main"><span class="pick-title">${esc(sh.name)}</span>
           <span class="pick-sub">${[sh.part, sh.line, sh.station].filter(Boolean).map(esc).join(" · ")} · ${sh.fields.length} checks</span></span>
           <span class="pick-check" aria-hidden="true">${inspectPick.sheetId === sh.id ? "✓" : ""}</span>
         </button>`).join("")}</div>
       <div class="f-label">2 · Shift</div>
       <div class="chip-row">${shifts.map(x =>
-        `<button class="chip ${inspectPick.shift === x ? "sel" : ""}" data-act="pick-shift" data-v="${esc(x)}" aria-pressed="${inspectPick.shift === x}">${esc(x)}</button>`).join("")}</div>
+        `<button class="chip ${inspectPick.shift === x ? "sel" : ""}${justPicked === "shift:" + x ? " just-set" : ""}" data-act="pick-shift" data-v="${esc(x)}" aria-pressed="${inspectPick.shift === x}">${esc(x)}</button>`).join("")}</div>
       <div class="f-label">3 · Operator</div>
       <div class="chip-row">${(ops.length ? ops : [{ name: "Operator" }]).map(u =>
-        `<button class="chip ${inspectPick.operator === u.name ? "sel" : ""}" data-act="pick-operator" data-v="${esc(u.name)}" aria-pressed="${inspectPick.operator === u.name}">${esc(u.name)}</button>`).join("")}</div>
+        `<button class="chip ${inspectPick.operator === u.name ? "sel" : ""}${justPicked === "operator:" + u.name ? " just-set" : ""}" data-act="pick-operator" data-v="${esc(u.name)}" aria-pressed="${inspectPick.operator === u.name}">${esc(u.name)}</button>`).join("")}</div>
       <button class="btn primary btn-block btn-xl start-btn" data-act="start-inspect">▶ Start inspection</button>
       <p class="muted small keyboard-hint">Keyboard: <span class="kbd">P</span> pass · <span class="kbd">F</span> fail · <span class="kbd">Enter</span> submit &amp; next.</p>
     </section>`;
@@ -853,12 +883,12 @@ function viewInspect() {
     let body = "";
     if (f.type === "passfail") {
       body = `<div class="pf">
-        <button class="pass ${v === "pass" ? "sel-pass" : ""}" data-act="pf" data-f="${f.id}" data-v="pass">✓ PASS</button>
-        <button class="fail ${v === "fail" ? "sel-fail" : ""}" data-act="pf" data-f="${f.id}" data-v="fail">✕ FAIL</button></div>`;
+        <button class="pass ${v === "pass" ? "sel-pass" : ""}${justAnswered && justAnswered.id === f.id && v === "pass" ? " just-set" : ""}" data-act="pf" data-f="${f.id}" data-v="pass">✓ PASS</button>
+        <button class="fail ${v === "fail" ? "sel-fail" : ""}${justAnswered && justAnswered.id === f.id && v === "fail" ? " just-set" : ""}" data-act="pf" data-f="${f.id}" data-v="fail">✕ FAIL</button></div>`;
     } else if (f.type === "defect") {
       body = `<div class="counter">
         <button data-act="count" data-f="${f.id}" data-d="-1" aria-label="Minus one">−</button>
-        <div class="count">${Number(v) || 0}</div>
+        <div class="count${justAnswered && justAnswered.id === f.id ? " " + justAnswered.kind : ""}">${Number(v) || 0}</div>
         <button class="plus" data-act="count" data-f="${f.id}" data-d="1" aria-label="Plus one defect">+</button></div>
         <div class="muted small counter-label">defects found</div>`;
     } else if (f.type === "numeric") {
@@ -870,7 +900,7 @@ function viewInspect() {
         <div class="spec ${ok ? "ok" : ng ? "ng" : ""}">${f.lsl != null ? f.lsl : "—"} to ${f.usl != null ? f.usl : "—"}${f.unit ? " " + esc(f.unit) : ""}<br>${ok ? "IN SPEC ✓" : ng ? "OUT OF SPEC ✕" : "spec"}</div></div>`;
     } else if (f.type === "dropdown") {
       body = `<div class="choices">${(f.options || []).map(o =>
-        `<button class="${v === o ? "sel" : ""}" data-act="choice" data-f="${f.id}" data-v="${esc(o)}">${esc(o)}</button>`).join("")}</div>`;
+        `<button class="${v === o ? "sel" : ""}${justAnswered && justAnswered.id === f.id && v === o ? " just-set" : ""}" data-act="choice" data-f="${f.id}" data-v="${esc(o)}">${esc(o)}</button>`).join("")}</div>`;
     } else if (f.type === "checkbox") {
       body = `<label class="bigcheck"><input type="checkbox" data-check="${f.id}" ${v ? "checked" : ""}><span>Done</span></label>`;
     } else {
@@ -880,7 +910,7 @@ function viewInspect() {
       ${f.help ? `<div class="fhelp">${esc(f.help)}</div>` : ""}${body}</div>`;
   }).join("");
   return `
-  ${inspectState.lastResult ? `<div class="result-banner ${inspectState.lastResult}">Last part: ${inspectState.lastResult.toUpperCase()}${inspectState.lastQueued ? " (queued offline)" : ""} — next part ready</div>` : ""}
+  ${inspectState.lastResult ? `<div class="result-banner ${inspectState.lastResult}${justSubmitted ? " just-in" : ""}">Last part: ${inspectState.lastResult.toUpperCase()}${inspectState.lastQueued ? " (queued offline)" : ""} — next part ready</div>` : ""}
   <section class="card">
     <div class="inspect-head">
       <div class="inspect-title"><h2>${esc(sheet.name)}</h2>
@@ -888,7 +918,7 @@ function viewInspect() {
       <div class="muted small">Keys: <span class="kbd">P</span> pass next · <span class="kbd">F</span> fail next · <span class="kbd">Enter</span> submit${DB.queue.length ? " · ⏳ " + DB.queue.length + " queued" : ""}</div></div>
       <div class="timer" id="timer" aria-label="Elapsed time">${String(Math.floor((Date.now() - inspectState.startedAt) / 60000)).padStart(2, "0")}:${String(Math.floor((Date.now() - inspectState.startedAt) / 1000) % 60).padStart(2, "0")}</div>
     </div>
-    <div class="progress" role="progressbar" aria-valuenow="${doneReq}" aria-valuemin="0" aria-valuemax="${req.length}" aria-label="Required checks done"><div style="width:${pct}%"></div></div>
+    <div class="progress" id="inspectProgress" data-pct="${pct}" role="progressbar" aria-valuenow="${doneReq}" aria-valuemin="0" aria-valuemax="${req.length}" aria-label="Required checks done"><div style="width:${pct}%"></div></div>
     <div class="muted small">${doneReq} of ${req.length} required checks done</div>
   </section>
   ${fieldsHtml}
@@ -918,7 +948,7 @@ async function submitInspection() {
   if (missing.length) { buzz([60, 40, 60]);
     toast("Still needed: " + missing[0].label + (missing.length > 1 ? " (+" + (missing.length - 1) + " more)" : ""));
     const el = document.getElementById("inspect-field-" + missing[0].id);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (el) el.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
     return false; }
   const defects = {};
   let failed = false;
@@ -944,7 +974,7 @@ async function submitInspection() {
   logAudit("inspection_submitted",
     sheet.name + " · " + result.toUpperCase() + (queued ? " (queued offline)" : ""));
   inspectState.answers = {};
-  inspectState.lastResult = result;
+  inspectState.lastResult = result; justSubmitted = true; prevProgressPct = null;
   inspectState.lastQueued = queued;
   inspectState.startedAt = Date.now();
   buzz(result === "pass" ? [25, 40, 25] : [70, 50, 70, 50, 70]);
@@ -1007,7 +1037,7 @@ function focusEl(id) {
 }
 function scrollToCheck(i) {
   requestAnimationFrame(() => { const el = document.getElementById("check-row-" + i);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" }); });
+    if (el) el.scrollIntoView({ behavior: scrollBehavior(), block: "center" }); });
 }
 function refreshDesignerChrome(sheet) {
   const issues = sheetIssues(sheet);
@@ -1527,6 +1557,15 @@ function renderBottomNav() {
     `<button class="${moreActive ? "active" : ""}" data-act="more-toggle" aria-label="More">
        <span class="ic">⋯</span>More</button>`;
   if (sheet) {
+    if (!moreOpen && !sheet.hidden && sheet.innerHTML && !reducedMotion()) {
+      if (!sheet.classList.contains("closing")) {
+        sheet.classList.add("closing");
+        setTimeout(() => { if (!moreOpen) { sheet.hidden = true;
+          sheet.classList.remove("closing"); } }, 190);
+      }
+      return;
+    }
+    sheet.classList.remove("closing");
     sheet.hidden = !moreOpen;
     if (moreOpen) {
       sheet.innerHTML = '<div class="more-head"><h3>More</h3>' +
@@ -1552,7 +1591,7 @@ function maybeShowInstallBanner() {
   if (!inBrowser || isStandalone()) return;
   try { if (localStorage.getItem("qi-install-dismissed")) return; } catch (e) {}
   const b = document.getElementById("installBanner");
-  if (b && (deferredInstall || isIOS())) b.hidden = false;
+  if (b && (deferredInstall || isIOS())) showWithMotion(b);
 }
 async function promptInstall() {
   const b = document.getElementById("installBanner");
@@ -1560,12 +1599,12 @@ async function promptInstall() {
     deferredInstall.prompt();
     const choice = await deferredInstall.userChoice.catch(() => null);
     deferredInstall = null;
-    if (b) b.hidden = true;
+    hideWithMotion(b);
     if (choice && choice.outcome === "accepted") toast("Installing QInspect…");
   } else if (isIOS()) {
     const m = document.getElementById("iosInstallModal");
-    if (m) m.hidden = false;
-    if (b) b.hidden = true;
+    showWithMotion(m);
+    hideWithMotion(b);
   } else {
     toast("Use your browser menu: Install app / Add to Home Screen");
   }
@@ -1577,7 +1616,7 @@ if (inBrowser) {
   window.addEventListener("appinstalled", () => {
     deferredInstall = null;
     const b = document.getElementById("installBanner");
-    if (b) b.hidden = true;
+    hideWithMotion(b);
     toast("QInspect installed");
   });
   if ("serviceWorker" in navigator &&
@@ -1594,10 +1633,55 @@ if (inBrowser) {
 function render() {
   if (!inBrowser) return;
   document.body.classList.toggle("auth-mode", authView || (LIVE && !session));
+  const views0 = allowedViews();
+  const screenKey = (authView || (LIVE && !session)) ? "auth:" + authMode
+    : view + (view === "sheets" && designId ? ":design" : "")
+           + (view === "inspect" && inspectState ? ":run" : "");
+  const tabIndex = Math.max(0, views0.indexOf(view));
+  let enterClass = "";
+  if (screenKey !== lastScreenKey) {
+    enterClass = lastScreenKey === null ? "view-enter-fade"
+      : screenKey.endsWith(":design") || screenKey.endsWith(":run") ? "view-enter-fwd"
+      : lastScreenKey.endsWith(":design") || lastScreenKey.endsWith(":run") ? "view-enter-back"
+      : tabIndex > lastTabIndex ? "view-enter-fwd"
+      : tabIndex < lastTabIndex ? "view-enter-back" : "view-enter-fade";
+    lastScreenKey = screenKey; lastTabIndex = tabIndex;
+  }
+  const finishRender = () => {
+    $app.classList.remove("view-enter-fwd", "view-enter-back", "view-enter-fade");
+    if (enterClass) { void $app.offsetWidth; $app.classList.add(enterClass); }
+    if (enterClass && !reducedMotion()) {
+      document.querySelectorAll(".tab.active, .bottom-nav button.active")
+        .forEach(el => el.classList.add("nav-pop"));
+      // KPI count-up (dashboard arrival only)
+      $app.querySelectorAll(".kpi .v").forEach(el => {
+        const m = el.textContent.trim().match(/^(\d+)(%?)$/);
+        if (!m || !el.animate) return;
+        const end = Number(m[1]), suffix = m[2], t0 = performance.now();
+        const step = now => {
+          const k = Math.min(1, (now - t0) / 480);
+          el.textContent = Math.round(end * (1 - Math.pow(1 - k, 3))) + suffix;
+          if (k < 1 && document.contains(el)) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      });
+    }
+    // Progress tween between answers (element is recreated each render)
+    const bar = document.querySelector("#inspectProgress > div");
+    if (bar) {
+      const pct = Number(document.getElementById("inspectProgress").dataset.pct) || 0;
+      if (prevProgressPct !== null && prevProgressPct !== pct &&
+          !reducedMotion() && bar.animate)
+        bar.animate([{ width: prevProgressPct + "%" }, { width: pct + "%" }],
+                    { duration: 320, easing: "cubic-bezier(.22,.9,.28,1)" });
+      prevProgressPct = pct;
+    } else if (view !== "inspect" || !inspectState) prevProgressPct = null;
+    justAnswered = null; justSubmitted = false; justPicked = null;
+  };
   if (authView || (LIVE && !session)) {
     $tabs.innerHTML = "";
     $app.innerHTML = viewAuth();
-    renderBottomNav();
+    renderBottomNav(); finishRender();
     return;
   }
   const views = allowedViews();
@@ -1613,13 +1697,14 @@ function render() {
     view === "settings" ? viewSettings() :
     view === "audit" ? viewAudit() : viewPricing();
   if (view === "inspect" && inspectState) startTimer();
-  renderBottomNav();
+  renderBottomNav(); finishRender();
 }
 if (inBrowser) {
   if ($role) $role.addEventListener("change", onRoleSwitch);
   document.addEventListener("click", e => {
     if (e.target.classList && e.target.classList.contains("design-modal")) {
-      designPreview = false; designConfirm = false; render(); return;
+      closeDesignModal(() => { designPreview = false; designConfirm = false; render(); });
+      return;
     }
     if (moreOpen && !e.target.closest("#moreSheet") && !e.target.closest("#bottomNav")) {
       moreOpen = false; renderBottomNav();
@@ -1634,9 +1719,9 @@ if (inBrowser) {
     else if (act === "install-app") { moreOpen = false; renderBottomNav(); promptInstall(); }
     else if (act === "install-dismiss") {
       try { localStorage.setItem("qi-install-dismissed", "1"); } catch (err) {}
-      document.getElementById("installBanner").hidden = true;
+      hideWithMotion(document.getElementById("installBanner"));
     }
-    else if (act === "install-close") { document.getElementById("iosInstallModal").hidden = true; }
+    else if (act === "install-close") { hideWithMotion(document.getElementById("iosInstallModal")); }
     else if (act === "open-auth") { authView = true; authError = ""; render(); }
     else if (act === "close-auth") { authView = false; render(); }
     else if (act === "auth-mode") { authMode = b.dataset.mode; authError = ""; authNotice = ""; authFieldErrors = {}; render(); }
@@ -1659,9 +1744,9 @@ if (inBrowser) {
     }
     else if (act === "logout") logout();
     else if (act === "sync-now") syncQueue();
-    else if (act === "pick-sheet") { inspectPick.sheetId = b.dataset.id; buzz(10); render(); }
-    else if (act === "pick-shift") { inspectPick.shift = b.dataset.v; buzz(10); render(); }
-    else if (act === "pick-operator") { inspectPick.operator = b.dataset.v; buzz(10); render(); }
+    else if (act === "pick-sheet") { inspectPick.sheetId = b.dataset.id; justPicked = "sheet:" + b.dataset.id; buzz(10); render(); }
+    else if (act === "pick-shift") { inspectPick.shift = b.dataset.v; justPicked = "shift:" + b.dataset.v; buzz(10); render(); }
+    else if (act === "pick-operator") { inspectPick.operator = b.dataset.v; justPicked = "operator:" + b.dataset.v; buzz(10); render(); }
     else if (act === "start-inspect") {
       inspectState = { sheetId: inspectPick.sheetId,
         shift: inspectPick.shift,
@@ -1670,11 +1755,12 @@ if (inBrowser) {
       render(); window.scrollTo(0, 0);
     } else if (act === "stop-inspect") { clearInterval(inspectState.timerId); inspectState = null; render(); }
     else if (act === "submit-next") submitInspection();
-    else if (act === "pf") { inspectState.answers[b.dataset.f] = b.dataset.v; buzz(b.dataset.v === "pass" ? 20 : [45, 40, 45]); render(); }
-    else if (act === "choice") { inspectState.answers[b.dataset.f] = b.dataset.v; buzz(15); render(); }
+    else if (act === "pf") { inspectState.answers[b.dataset.f] = b.dataset.v; justAnswered = { id: b.dataset.f, kind: "pf" }; buzz(b.dataset.v === "pass" ? 20 : [45, 40, 45]); render(); }
+    else if (act === "choice") { inspectState.answers[b.dataset.f] = b.dataset.v; justAnswered = { id: b.dataset.f, kind: "choice" }; buzz(15); render(); }
     else if (act === "count") {
       const f = b.dataset.f;
       inspectState.answers[f] = Math.max(0, (Number(inspectState.answers[f]) || 0) + Number(b.dataset.d));
+      justAnswered = { id: f, kind: Number(b.dataset.d) > 0 ? "count-up" : "count-down" };
       buzz(Number(b.dataset.d) > 0 ? 30 : 12); render();
     }
     else if (act === "new-sheet") {
@@ -1744,11 +1830,24 @@ if (inBrowser) {
     }
     else if (act === "toggle-check" && sheet) {
       const i = Number(b.dataset.i);
-      designExpanded = designExpanded === i ? null : i;
-      render();
-      if (designExpanded != null) focusEl("check-label-input-" + i);
+      const next = designExpanded === i ? null : i;
+      const open = document.querySelector(".check-editor");
+      if (open && designExpanded !== null && !reducedMotion()) {
+        open.classList.add("closing");
+        setTimeout(() => { designExpanded = next; render();
+          if (next != null) focusEl("check-label-input-" + i); }, 150);
+      } else {
+        designExpanded = next; render();
+        if (designExpanded != null) focusEl("check-label-input-" + i);
+      }
     }
-    else if (act === "collapse-check") { designExpanded = null; render(); }
+    else if (act === "collapse-check") {
+      const open = document.querySelector(".check-editor");
+      if (open && !reducedMotion()) {
+        open.classList.add("closing");
+        setTimeout(() => { designExpanded = null; render(); }, 150);
+      } else { designExpanded = null; render(); }
+    }
     else if (act === "quick-add" && sheet) {
       const input = document.getElementById("quickCheck");
       const label = input ? input.value.trim() : "";
@@ -1783,7 +1882,10 @@ if (inBrowser) {
       (f.options || []).splice(Number(b.dataset.j), 1);
       delete sheet.sample; save(); scheduleSheetSync(sheet); render();
     }
-    else if (act === "toggle-preview") { designPreview = !designPreview; render(); }
+    else if (act === "toggle-preview") {
+      if (designPreview) closeDesignModal(() => { designPreview = false; render(); });
+      else { designPreview = true; render(); }
+    }
     else if (act === "publish-sheet" && sheet) {
       const issues = sheetIssues(sheet);
       if (issues.length) {
@@ -1796,7 +1898,7 @@ if (inBrowser) {
       }
       designConfirm = true; render();
     }
-    else if (act === "cancel-publish") { designConfirm = false; render(); }
+    else if (act === "cancel-publish") { closeDesignModal(() => { designConfirm = false; render(); }); }
     else if (act === "confirm-publish" && sheet) {
       if (sheetIssues(sheet).length) { designConfirm = false; render(); return; }
       sheet.status = "published"; sheet.version = (sheet.version || 1) + 1;
@@ -1904,7 +2006,7 @@ if (inBrowser) {
       const sel = document.getElementById("waitlistPlan");
       if (sel) sel.value = b.dataset.plan;
       const card = document.getElementById("waitlistCard");
-      if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (card) card.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
       focusEl("waitlistEmail");
     }
     else if (act === "waitlist") {
@@ -1955,7 +2057,12 @@ if (inBrowser) {
       if (spec && f) {
         const ok = fieldDone(f, el.value) && !fieldFailed(f, el.value);
         const ng = fieldFailed(f, el.value);
-        spec.className = "spec " + (ok ? "ok" : ng ? "ng" : "");
+        const st = ok ? "ok" : ng ? "ng" : "";
+        if (spec.dataset.state !== st && st && !reducedMotion() && spec.animate)
+          spec.animate([{ transform: "scale(.94)" }, { transform: "scale(1)" }],
+                       { duration: 200, easing: "cubic-bezier(.22,.9,.28,1)" });
+        spec.dataset.state = st;
+        spec.className = "spec " + st;
         spec.innerHTML = (f.lsl == null ? "—" : f.lsl) + " to " + (f.usl == null ? "—" : f.usl) +
           (f.unit ? " " + esc(f.unit) : "") +
           "<br>" + (ok ? "IN SPEC ✓" : ng ? "OUT OF SPEC ✕" : "spec");
@@ -2029,9 +2136,9 @@ if (inBrowser) {
   document.addEventListener("keydown", e => {
     if (e.key === "Escape") {
       if (moreOpen) { moreOpen = false; renderBottomNav(); }
-      if (designPreview || designConfirm) { designPreview = false; designConfirm = false; render(); }
+      if (designPreview || designConfirm) closeDesignModal(() => { designPreview = false; designConfirm = false; render(); });
       const m = document.getElementById("iosInstallModal");
-      if (m && !m.hidden) m.hidden = true;
+      hideWithMotion(m);
       return;
     }
     if (e.key === "Enter" && e.target && e.target.tagName === "INPUT") {
@@ -2070,7 +2177,7 @@ if (inBrowser) {
     if (key === "p" || key === "f") {
       const next = sheet.fields.find(f => f.type === "passfail" && !fieldDone(f, inspectState.answers[f.id]));
       if (next) {
-        inspectState.answers[next.id] = key === "p" ? "pass" : "fail";
+        inspectState.answers[next.id] = key === "p" ? "pass" : "fail"; justAnswered = { id: next.id, kind: "pf" };
         e.preventDefault(); render();
       }
     } else if (e.key === "Enter") {
@@ -2079,6 +2186,14 @@ if (inBrowser) {
       if (complete) { e.preventDefault(); submitInspection(); }
     }
   });
+  let scrollTick = false;
+  window.addEventListener("scroll", () => {
+    if (scrollTick) return; scrollTick = true;
+    requestAnimationFrame(() => {
+      document.body.classList.toggle("scrolled", window.scrollY > 8);
+      scrollTick = false;
+    });
+  }, { passive: true });
   window.addEventListener("online", () => { toast("Back online — syncing queue"); syncQueue(); });
   window.addEventListener("offline", () => toast("Offline — inspections will queue"));
 
