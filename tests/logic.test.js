@@ -161,7 +161,7 @@ check("logout clears role/session UI state", () => {
             /roleWrap\.innerHTML = session/.test(header),
     "live role chip only rendered with a session");
   const sw = fs.readFileSync(path.join(__dirname, "..", "sw.js"), "utf8");
-  assert.ok(sw.includes('CACHE_VERSION = "qinspect-v10"'), "cache bumped to v10");
+  assert.ok(sw.includes('CACHE_VERSION = "qinspect-v11"'), "cache bumped to v11");
 });
 
 check("designer validation sheetIssues", () => {
