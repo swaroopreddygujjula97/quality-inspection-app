@@ -871,3 +871,190 @@ body.scrolled .topbar{box-shadow:0 6px 24px rgba(20,16,46,.10)}
   html{scroll-behavior:auto}
   button:active,.pf button:active{transform:none}
 }
+
+/* ============================================================
+   Neu-inspired soft UI layer (original CSS, Dec 2026)
+   One light source, top-left, for the whole interface:
+   highlights fall top-left (-x,-y), shadows bottom-right (+x,+y).
+   Raised = controls/cards you can press. Inset = wells you type
+   into, tracks, and pressed/selected states.
+   ONE accent token: change --accent and primary buttons, active
+   nav, focus rings, progress, brand mark and selection recolor.
+   Shop-floor guardrails: text stays near-black on light surface,
+   PASS/FAIL keep saturated fills when selected, tap targets and
+   layout are untouched from the system above.
+   ============================================================ */
+:root{
+  --accent:#4f46e5;
+  --accent-deep:color-mix(in srgb,var(--accent) 78%,#000);
+  --accent-soft:color-mix(in srgb,var(--accent) 12%,var(--surface));
+  --surface:#e9ebf3;
+  --surface-hi:#f4f5fa;
+  --surface-lo:#dde0ec;
+  --bg:var(--surface); --card:var(--surface);
+  --ink:#17142e; --ink-2:#2e2a4e; --muted:#4c4870; --faint:#5d5982;
+  --line:#cfd3e4; --line-soft:#d8dbe9; --fill:var(--surface-lo);
+  --grad:linear-gradient(145deg,color-mix(in srgb,var(--accent) 82%,#fff),var(--accent-deep));
+  /* raised: light top-left, shade bottom-right */
+  --neu-raised:-6px -6px 14px rgba(255,255,255,.92),7px 7px 16px rgba(112,118,160,.34);
+  --neu-raised-sm:-4px -4px 9px rgba(255,255,255,.9),4px 4px 10px rgba(112,118,160,.3);
+  --neu-raised-lg:-10px -10px 24px rgba(255,255,255,.95),12px 12px 28px rgba(112,118,160,.38);
+  /* inset: pressed into the surface, same light */
+  --neu-inset:inset -4px -4px 9px rgba(255,255,255,.85),inset 5px 5px 11px rgba(112,118,160,.32);
+  --neu-inset-sm:inset -3px -3px 6px rgba(255,255,255,.8),inset 3px 3px 7px rgba(112,118,160,.3);
+  --shadow-sm:var(--neu-raised-sm);
+  --shadow-md:var(--neu-raised);
+  --shadow-lg:var(--neu-raised-lg);
+  --shadow-accent:6px 6px 16px color-mix(in srgb,var(--accent) 38%,transparent),
+                  -4px -4px 10px rgba(255,255,255,.75);
+}
+body{background:var(--surface)}
+::selection{background:color-mix(in srgb,var(--accent) 28%,transparent)}
+:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 65%,transparent)}
+
+/* Header + nav: same surface, soft edge instead of glass */
+.topbar{background:var(--surface);-webkit-backdrop-filter:none;backdrop-filter:none;
+  border-bottom:0;box-shadow:0 8px 18px rgba(112,118,160,.18)}
+body.scrolled .topbar{box-shadow:0 10px 24px rgba(112,118,160,.26)}
+.brand-mark{background:var(--grad);box-shadow:var(--shadow-accent),
+  inset -2px -2px 5px rgba(255,255,255,.45),inset 3px 3px 6px rgba(0,0,0,.18)}
+.badge,.role-pill,.header-btn,.role-box select{border:0;background:var(--surface);
+  box-shadow:var(--neu-raised-sm)}
+.badge.live{background:var(--surface)}
+.queue-badge{background:var(--surface)}
+.tab{color:var(--muted)}
+.tab:hover{background:var(--surface);color:var(--ink);box-shadow:var(--neu-raised-sm)}
+.tab.active{background:var(--surface);color:var(--accent-deep);
+  box-shadow:var(--neu-inset-sm)}
+.bottom-nav{background:var(--surface);border:0;
+  box-shadow:-6px -6px 16px rgba(255,255,255,.8),0 -8px 22px rgba(112,118,160,.3)}
+.bottom-nav button.active{background:var(--surface);color:var(--accent-deep);
+  box-shadow:var(--neu-inset-sm)}
+.bottom-nav button.active .ic{color:var(--accent)}
+.more-sheet{background:var(--surface);border:0;box-shadow:var(--neu-raised-lg)}
+.more-sheet .more-item .ic{background:var(--surface);box-shadow:var(--neu-raised-sm)}
+
+/* Cards / KPIs / list rows: raised slabs, no hard borders */
+.card,.kpi,.sheet-item,.field,.field-edit,.check-row,.template-card,
+.pick-card,.plan,.master-card{border:0;background:var(--surface);
+  box-shadow:var(--neu-raised)}
+.kpi::before{height:5px;border-radius:999px;left:18px;right:18px;top:12px}
+.kpi{padding-top:26px}
+.pick-card.sel,.check-row.open{box-shadow:var(--neu-inset);
+  background:linear-gradient(145deg,var(--surface-hi),var(--surface))}
+.pick-card.sel .pick-check{background:var(--grad)}
+.field.done{box-shadow:var(--neu-raised),inset 0 0 0 2px var(--green-line)}
+.field.failed{background:linear-gradient(160deg,var(--red-bg),var(--surface) 60%);
+  box-shadow:var(--neu-raised),inset 0 0 0 2px var(--red-line)}
+.plan.featured{border:0;box-shadow:var(--neu-raised-lg),
+  inset 0 0 0 2px color-mix(in srgb,var(--accent) 55%,transparent)}
+.template-icon,.master-count,.check-row.open .check-num,.audit-dot{background:var(--grad)}
+.check-num{background:var(--surface);box-shadow:var(--neu-inset-sm)}
+.type-tag,.timer,.summary-strip>div,.meta-summary{background:var(--surface);
+  box-shadow:var(--neu-inset-sm);border:0}
+.summary-strip>div{border-radius:var(--r-md)}
+.empty::before{background:var(--surface);box-shadow:var(--neu-inset-sm)}
+.notice{border:0;background:linear-gradient(150deg,var(--amber-bg),var(--surface));
+  box-shadow:var(--neu-raised-sm)}
+
+/* Buttons: raised, press sinks in. Primary = the one accent. */
+.btn,.icon-btn,.chip,.quick-chips button,.choices button,.counter button,
+.pf button,.master-del{border:0;background:var(--surface);box-shadow:var(--neu-raised-sm)}
+.btn:hover{border-color:transparent;box-shadow:var(--neu-raised)}
+.btn:active,.icon-btn:active,.chip:active,.choices button:active,
+.counter button:active,.pf button:active{box-shadow:var(--neu-inset-sm)}
+.btn.primary{background:var(--grad);color:#fff;box-shadow:var(--shadow-accent),
+  inset -2px -2px 6px rgba(255,255,255,.4),inset 3px 3px 7px rgba(0,0,0,.16)}
+.btn.primary:active{box-shadow:inset 4px 4px 10px rgba(0,0,0,.28),
+  inset -3px -3px 8px rgba(255,255,255,.28)}
+.btn.navy{background:var(--ink);color:#fff;
+  box-shadow:6px 6px 15px rgba(23,20,46,.35),-4px -4px 10px rgba(255,255,255,.8)}
+.btn.danger{background:var(--surface);color:var(--red)}
+.btn:disabled{box-shadow:var(--neu-inset-sm);opacity:.55}
+.chip.sel,.choices button.sel{background:var(--grad);color:#fff;
+  box-shadow:var(--shadow-accent)}
+.ghost-btn,.text-btn,.link-btn{box-shadow:none;background:transparent}
+.ghost-btn:active,.text-btn:active{box-shadow:none}
+
+/* Inspection: unselected PASS/FAIL raised slabs with saturated
+   labels; selected = filled + inset so state reads at a glance. */
+.pf button.pass{color:var(--green)} .pf button.fail{color:var(--red)}
+.pf button.sel-pass{background:linear-gradient(150deg,#1a9e4b,#12703a);color:#fff;
+  box-shadow:inset 5px 5px 12px rgba(0,0,0,.28),inset -4px -4px 10px rgba(255,255,255,.25),
+             5px 5px 14px rgba(18,112,58,.35)}
+.pf button.sel-fail{background:linear-gradient(150deg,#ef4444,#b91c1c);color:#fff;
+  box-shadow:inset 5px 5px 12px rgba(0,0,0,.28),inset -4px -4px 10px rgba(255,255,255,.25),
+             5px 5px 14px rgba(185,28,28,.35)}
+.counter .count{background:var(--surface);box-shadow:var(--neu-inset);
+  border-radius:var(--r-lg);padding:6px 4px}
+.counter button.plus{background:var(--surface);color:var(--amber)}
+.spec{background:var(--surface);box-shadow:var(--neu-inset-sm)}
+.spec.ok{background:var(--green-bg);color:var(--green)}
+.spec.ng{background:var(--red-bg);color:var(--red)}
+.progress,.bar{background:var(--surface);box-shadow:var(--neu-inset-sm)}
+.progress>div{background:var(--grad)}
+.submit-bar{background:var(--surface);border:0;box-shadow:var(--neu-raised-lg);
+  -webkit-backdrop-filter:none;backdrop-filter:none}
+.result-banner{border:0;box-shadow:var(--neu-inset)}
+.result-banner.pass{background:linear-gradient(150deg,var(--green-bg),var(--surface))}
+.result-banner.fail{background:linear-gradient(150deg,var(--red-bg),var(--surface))}
+
+/* Inputs: inset wells. Focus = accent ring, still readable. */
+input[type=text],input[type=number],input[type=email],input[type=password],
+input[type=date],select,textarea{border:0;background:var(--surface);
+  box-shadow:var(--neu-inset-sm)}
+input:focus,select:focus,textarea:focus{border-color:transparent;
+  box-shadow:var(--neu-inset-sm),0 0 0 3px color-mix(in srgb,var(--accent) 45%,transparent)}
+input[aria-invalid="true"]{box-shadow:var(--neu-inset-sm),0 0 0 2px var(--red)}
+.sheet-name-input{box-shadow:none!important}
+.password-toggle{background:var(--surface);box-shadow:var(--neu-raised-sm);
+  color:var(--accent-deep)}
+.bigcheck input,.switch input{accent-color:var(--accent)}
+.kbd{background:var(--surface);border:0;box-shadow:var(--neu-raised-sm)}
+
+/* Auth */
+.auth-hero .mark{background:var(--grad);box-shadow:var(--shadow-accent),
+  inset -3px -3px 8px rgba(255,255,255,.45),inset 4px 4px 9px rgba(0,0,0,.18)}
+.auth-chips span{background:var(--surface);border:0;box-shadow:var(--neu-raised-sm)}
+.auth-tabs{background:var(--surface);box-shadow:var(--neu-inset-sm)}
+.auth-tabs button.active{background:var(--surface);color:var(--accent-deep);
+  box-shadow:var(--neu-raised-sm)}
+.error-box,.ok-box,.field-issue{border:0;box-shadow:var(--neu-inset-sm)}
+.checklist .box{border:0;background:var(--surface);box-shadow:var(--neu-inset-sm)}
+.checklist li.done .box{background:linear-gradient(150deg,#1a9e4b,#12703a);color:#fff}
+
+/* Tables / pills / misc */
+tbody tr:hover{background:var(--surface-hi)}
+th,td{border-bottom:1px solid var(--line-soft)}
+.pill{box-shadow:var(--neu-inset-sm)}
+.modal,.design-modal-card{background:var(--surface);box-shadow:var(--neu-raised-lg)}
+.toast{background:var(--ink);color:#fff;box-shadow:var(--neu-raised-lg)}
+.install-banner{background:var(--ink);box-shadow:var(--neu-raised-lg)}
+.install-btn{background:var(--grad);box-shadow:var(--shadow-accent)}
+
+/* Dark: same single light, deep surface, softer highlights */
+@media(prefers-color-scheme:dark){
+  :root{
+    --surface:#1b1830; --surface-hi:#211d3a; --surface-lo:#151226;
+    --bg:var(--surface); --card:var(--surface);
+    --ink:#f4f2ff; --ink-2:#d9d4f7; --muted:#b3add6; --faint:#9892c0;
+    --line:#38325e; --line-soft:#2e2952; --fill:var(--surface-lo);
+    --neu-raised:-6px -6px 14px rgba(255,255,255,.07),7px 7px 16px rgba(0,0,0,.55);
+    --neu-raised-sm:-4px -4px 9px rgba(255,255,255,.06),4px 4px 10px rgba(0,0,0,.5);
+    --neu-raised-lg:-10px -10px 24px rgba(255,255,255,.08),12px 12px 28px rgba(0,0,0,.6);
+    --neu-inset:inset -4px -4px 9px rgba(255,255,255,.06),inset 5px 5px 11px rgba(0,0,0,.55);
+    --neu-inset-sm:inset -3px -3px 6px rgba(255,255,255,.05),inset 3px 3px 7px rgba(0,0,0,.5);
+    --shadow-accent:6px 6px 16px color-mix(in srgb,var(--accent) 45%,transparent),
+                    -4px -4px 10px rgba(255,255,255,.05);
+  }
+  body{background:var(--surface)}
+  .topbar,.bottom-nav,.more-sheet,.submit-bar{background:var(--surface)}
+  .tab.active{background:var(--surface);color:#c7c2ff}
+  .bottom-nav button.active{background:var(--surface);color:#c7c2ff}
+  .btn.navy{background:#f4f2ff;color:#17142e}
+  .choices button.sel,.chip.sel{background:var(--grad);color:#fff}
+  .toast,.install-banner{background:#f4f2ff;color:#17142e}
+  .install-x{background:rgba(23,20,46,.1);color:#17142e}
+  .auth-chips span{background:var(--surface)}
+  tbody tr:hover{background:var(--surface-hi)}
+}
