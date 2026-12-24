@@ -881,32 +881,35 @@ body.scrolled .topbar{box-shadow:0 6px 24px rgba(20,16,46,.10)}
    ONE accent token: change --accent and primary buttons, active
    nav, focus rings, progress, brand mark and selection recolor.
    Shop-floor guardrails: text stays near-black on light surface,
-   PASS/FAIL keep saturated fills when selected, tap targets and
+   PASS/FAIL keep muted sage/terracotta fills when selected, tap targets and
    layout are untouched from the system above.
    ============================================================ */
 :root{
-  --accent:#4f46e5;
+  --accent:#776552; --accent-dark:#5d4f3f; --accent-2:#a08b6d;
   --accent-deep:color-mix(in srgb,var(--accent) 78%,#000);
   --accent-soft:color-mix(in srgb,var(--accent) 12%,var(--surface));
-  --surface:#e9ebf3;
-  --surface-hi:#f4f5fa;
-  --surface-lo:#dde0ec;
+  --surface:#e9e3d8;
+  --surface-hi:#f4f0e8;
+  --surface-lo:#dbd2c3;
   --bg:var(--surface); --card:var(--surface);
-  --ink:#17142e; --ink-2:#2e2a4e; --muted:#4c4870; --faint:#5d5982;
-  --line:#cfd3e4; --line-soft:#d8dbe9; --fill:var(--surface-lo);
+  --ink:#2b2925; --ink-2:#413d36; --muted:#5f584d; --faint:#6f675b;
+  --green:#4d6849; --green-bg:#dde4d4; --green-line:#a7b69a;
+  --red:#984433; --red-bg:#ecdbd2; --red-line:#c79c8d;
+  --amber:#80622e; --amber-bg:#eae0c9; --amber-line:#cbb98f;
+  --line:#c9bda9; --line-soft:#d5cab9; --fill:var(--surface-lo);
   --grad:linear-gradient(145deg,color-mix(in srgb,var(--accent) 82%,#fff),var(--accent-deep));
   /* raised: light top-left, shade bottom-right */
-  --neu-raised:-6px -6px 14px rgba(255,255,255,.92),7px 7px 16px rgba(112,118,160,.34);
-  --neu-raised-sm:-4px -4px 9px rgba(255,255,255,.9),4px 4px 10px rgba(112,118,160,.3);
-  --neu-raised-lg:-10px -10px 24px rgba(255,255,255,.95),12px 12px 28px rgba(112,118,160,.38);
+  --neu-raised:-6px -6px 14px rgba(255,252,244,.95),7px 7px 16px rgba(122,106,85,.36);
+  --neu-raised-sm:-4px -4px 9px rgba(255,252,244,.92),4px 4px 10px rgba(122,106,85,.32);
+  --neu-raised-lg:-10px -10px 24px rgba(255,252,244,.97),12px 12px 28px rgba(122,106,85,.4);
   /* inset: pressed into the surface, same light */
-  --neu-inset:inset -4px -4px 9px rgba(255,255,255,.85),inset 5px 5px 11px rgba(112,118,160,.32);
-  --neu-inset-sm:inset -3px -3px 6px rgba(255,255,255,.8),inset 3px 3px 7px rgba(112,118,160,.3);
+  --neu-inset:inset -4px -4px 9px rgba(255,252,244,.88),inset 5px 5px 11px rgba(122,106,85,.34);
+  --neu-inset-sm:inset -3px -3px 6px rgba(255,252,244,.85),inset 3px 3px 7px rgba(122,106,85,.32);
   --shadow-sm:var(--neu-raised-sm);
   --shadow-md:var(--neu-raised);
   --shadow-lg:var(--neu-raised-lg);
   --shadow-accent:6px 6px 16px color-mix(in srgb,var(--accent) 38%,transparent),
-                  -4px -4px 10px rgba(255,255,255,.75);
+                  -4px -4px 10px rgba(255,252,244,.8);
 }
 body{background:var(--surface)}
 ::selection{background:color-mix(in srgb,var(--accent) 28%,transparent)}
@@ -914,8 +917,8 @@ body{background:var(--surface)}
 
 /* Header + nav: same surface, soft edge instead of glass */
 .topbar{background:var(--surface);-webkit-backdrop-filter:none;backdrop-filter:none;
-  border-bottom:0;box-shadow:0 8px 18px rgba(112,118,160,.18)}
-body.scrolled .topbar{box-shadow:0 10px 24px rgba(112,118,160,.26)}
+  border-bottom:0;box-shadow:0 8px 18px rgba(122,106,85,.2)}
+body.scrolled .topbar{box-shadow:0 10px 24px rgba(122,106,85,.28)}
 .brand-mark{background:var(--grad);box-shadow:var(--shadow-accent),
   inset -2px -2px 5px rgba(255,255,255,.45),inset 3px 3px 6px rgba(0,0,0,.18)}
 .badge,.role-pill,.header-btn,.role-box select{border:0;background:var(--surface);
@@ -927,7 +930,7 @@ body.scrolled .topbar{box-shadow:0 10px 24px rgba(112,118,160,.26)}
 .tab.active{background:var(--surface);color:var(--accent-deep);
   box-shadow:var(--neu-inset-sm)}
 .bottom-nav{background:var(--surface);border:0;
-  box-shadow:-6px -6px 16px rgba(255,255,255,.8),0 -8px 22px rgba(112,118,160,.3)}
+  box-shadow:-6px -6px 16px rgba(255,252,244,.85),0 -8px 22px rgba(122,106,85,.32)}
 .bottom-nav button.active{background:var(--surface);color:var(--accent-deep);
   box-shadow:var(--neu-inset-sm)}
 .bottom-nav button.active .ic{color:var(--accent)}
@@ -968,7 +971,7 @@ body.scrolled .topbar{box-shadow:0 10px 24px rgba(112,118,160,.26)}
 .btn.primary:active{box-shadow:inset 4px 4px 10px rgba(0,0,0,.28),
   inset -3px -3px 8px rgba(255,255,255,.28)}
 .btn.navy{background:var(--ink);color:#fff;
-  box-shadow:6px 6px 15px rgba(23,20,46,.35),-4px -4px 10px rgba(255,255,255,.8)}
+  box-shadow:6px 6px 15px rgba(43,41,37,.35),-4px -4px 10px rgba(255,252,244,.85)}
 .btn.danger{background:var(--surface);color:var(--red)}
 .btn:disabled{box-shadow:var(--neu-inset-sm);opacity:.55}
 .chip.sel,.choices button.sel{background:var(--grad);color:#fff;
@@ -979,12 +982,12 @@ body.scrolled .topbar{box-shadow:0 10px 24px rgba(112,118,160,.26)}
 /* Inspection: unselected PASS/FAIL raised slabs with saturated
    labels; selected = filled + inset so state reads at a glance. */
 .pf button.pass{color:var(--green)} .pf button.fail{color:var(--red)}
-.pf button.sel-pass{background:linear-gradient(150deg,#1a9e4b,#12703a);color:#fff;
+.pf button.sel-pass{background:linear-gradient(150deg,#71866a,#4f684b);color:#fff;
   box-shadow:inset 5px 5px 12px rgba(0,0,0,.28),inset -4px -4px 10px rgba(255,255,255,.25),
-             5px 5px 14px rgba(18,112,58,.35)}
-.pf button.sel-fail{background:linear-gradient(150deg,#ef4444,#b91c1c);color:#fff;
+             5px 5px 14px rgba(79,104,75,.35)}
+.pf button.sel-fail{background:linear-gradient(150deg,#b05a44,#8f4030);color:#fff;
   box-shadow:inset 5px 5px 12px rgba(0,0,0,.28),inset -4px -4px 10px rgba(255,255,255,.25),
-             5px 5px 14px rgba(185,28,28,.35)}
+             5px 5px 14px rgba(143,64,48,.35)}
 .counter .count{background:var(--surface);box-shadow:var(--neu-inset);
   border-radius:var(--r-lg);padding:6px 4px}
 .counter button.plus{background:var(--surface);color:var(--amber)}
@@ -1021,7 +1024,7 @@ input[aria-invalid="true"]{box-shadow:var(--neu-inset-sm),0 0 0 2px var(--red)}
   box-shadow:var(--neu-raised-sm)}
 .error-box,.ok-box,.field-issue{border:0;box-shadow:var(--neu-inset-sm)}
 .checklist .box{border:0;background:var(--surface);box-shadow:var(--neu-inset-sm)}
-.checklist li.done .box{background:linear-gradient(150deg,#1a9e4b,#12703a);color:#fff}
+.checklist li.done .box{background:linear-gradient(150deg,#71866a,#4f684b);color:#fff}
 
 /* Tables / pills / misc */
 tbody tr:hover{background:var(--surface-hi)}
@@ -1032,13 +1035,24 @@ th,td{border-bottom:1px solid var(--line-soft)}
 .install-banner{background:var(--ink);box-shadow:var(--neu-raised-lg)}
 .install-btn{background:var(--grad);box-shadow:var(--shadow-accent)}
 
+
+/* Neutral semantic bars (override base saturated gradients) */
+.kpi.good::before,.bar.green>div{background:linear-gradient(90deg,#71866a,#93a889)}
+.kpi.bad::before{background:linear-gradient(90deg,#b05a44,#c47d63)}
+.bar>div{background:linear-gradient(90deg,#a08b6d,#c0ab8b)}
+.error-box{color:var(--red)} .ok-box{color:var(--green)}
+.notice{color:var(--ink-2)}
+
 /* Dark: same single light, deep surface, softer highlights */
 @media(prefers-color-scheme:dark){
   :root{
-    --surface:#1b1830; --surface-hi:#211d3a; --surface-lo:#151226;
+    --surface:#2a2723; --surface-hi:#332f2a; --surface-lo:#211e1a;
     --bg:var(--surface); --card:var(--surface);
-    --ink:#f4f2ff; --ink-2:#d9d4f7; --muted:#b3add6; --faint:#9892c0;
-    --line:#38325e; --line-soft:#2e2952; --fill:var(--surface-lo);
+    --ink:#f2ede3; --ink-2:#ddd4c4; --muted:#bdb2a1; --faint:#a99c8a;
+    --green:#a9bf9e; --green-bg:#333d2f; --green-line:#55654e;
+    --red:#d29a86; --red-bg:#45302a; --red-line:#6d4a3e;
+    --amber:#d3b67e; --amber-bg:#403722; --amber-line:#66562f;
+    --line:#4a443b; --line-soft:#3d3831; --fill:var(--surface-lo);
     --neu-raised:-6px -6px 14px rgba(255,255,255,.07),7px 7px 16px rgba(0,0,0,.55);
     --neu-raised-sm:-4px -4px 9px rgba(255,255,255,.06),4px 4px 10px rgba(0,0,0,.5);
     --neu-raised-lg:-10px -10px 24px rgba(255,255,255,.08),12px 12px 28px rgba(0,0,0,.6);
@@ -1049,12 +1063,12 @@ th,td{border-bottom:1px solid var(--line-soft)}
   }
   body{background:var(--surface)}
   .topbar,.bottom-nav,.more-sheet,.submit-bar{background:var(--surface)}
-  .tab.active{background:var(--surface);color:#c7c2ff}
-  .bottom-nav button.active{background:var(--surface);color:#c7c2ff}
-  .btn.navy{background:#f4f2ff;color:#17142e}
+  .tab.active{background:var(--surface);color:#d8c7ab}
+  .bottom-nav button.active{background:var(--surface);color:#d8c7ab}
+  .btn.navy{background:#f2ede3;color:#2b2925}
   .choices button.sel,.chip.sel{background:var(--grad);color:#fff}
-  .toast,.install-banner{background:#f4f2ff;color:#17142e}
-  .install-x{background:rgba(23,20,46,.1);color:#17142e}
+  .toast,.install-banner{background:#f2ede3;color:#2b2925}
+  .install-x{background:rgba(43,41,37,.12);color:#2b2925}
   .auth-chips span{background:var(--surface)}
   tbody tr:hover{background:var(--surface-hi)}
 }
